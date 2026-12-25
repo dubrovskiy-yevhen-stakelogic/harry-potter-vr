@@ -8,9 +8,7 @@ Version **0.9.0** restores all 30 levels of the game, from the first Hogwarts
 tutorial to the final encounter and the credits.
 
 > **Not confirmed yet.** All levels are restored and were checked with automatic runs
-> on a PC, but nobody has confirmed a full playthrough in a headset so far. If you
-> finish the game, or get stuck, please tell us on
-> [Discord](https://discord.com/channels/747967102895390741/1547254536203407390).
+> on a PC, but nobody has confirmed a full playthrough in a headset so far.
 
 ## Want to play?
 
@@ -172,8 +170,6 @@ No internet connection or personal voice training is needed.
 SSR can miss reflections or show gaps around objects. Higher render scales,
 refresh rates and reflection settings increase rendering load. Unavailable
 performance metrics display `N/A`; per-eye timings are not total CPU/GPU usage.
-
-News and feedback: [Discord](https://discord.com/channels/747967102895390741/1547254536203407390).
 
 <!-- player-readme-end -->
 

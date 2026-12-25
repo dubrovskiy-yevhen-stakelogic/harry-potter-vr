@@ -94,6 +94,4 @@ included. Original PC saves cannot be imported. The PC version is new: performan
 runtime and headset have not been verified yet. Please report problems with
 your `hpvr-pcvr.log`.
 
-News and feedback: [Discord](https://discord.com/channels/747967102895390741/1547254536203407390).
-
 This project is not affiliated with Warner Bros. or the Harry Potter rights holders.

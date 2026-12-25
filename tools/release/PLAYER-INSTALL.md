@@ -185,5 +185,4 @@ Private diagnostic recordings, test audio and diagnostic APKs are not part of
 this release. The model's license notices are included in `THIRD-PARTY/`.
 
 Share only the unmodified no-assets release ZIP, not prepared data or headset
-backups. Feedback and updates:
-[Discord](https://discord.com/channels/747967102895390741/1547254536203407390).
+backups.

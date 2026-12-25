@@ -1,8 +1,8 @@
 {
     "format":  "hpvr-source-kit-v1",
-    "createdUtc":  "2026-12-25T14:03:46.2451360Z",
+    "createdUtc":  "2026-12-25T14:23:27.3681437Z",
     "sourceFiles":  830,
-    "sourceBytes":  11333996,
+    "sourceBytes":  11333554,
     "payload":  "Text source, build configuration, documentation only. No game assets, binaries, saves or private caches.",
     "license":  "No project-wide redistribution license is granted by this snapshot."
 }
