@@ -1,4 +1,5 @@
 #include "hpvr/quest_asset_cache.h"
+#include <array>
 #include <iostream>
 #include <iterator>
 #include <thread>
@@ -59,7 +60,7 @@ int main(){try{
     using namespace hpvr::quest::cache;
     Temporary temporary;const auto good=temporary.path/"map1.hpvrscene";
     constexpr SourceFingerprint fingerprint=0x1234567890abcdefULL;
-    Check(CookRevision(0)==45&&CookRevision(1)==45&&CookRevision(2)==65&&CookRevision(3)==70,
+    Check(CookRevision(0)==49&&CookRevision(1)==51&&CookRevision(2)==68&&CookRevision(3)==74,  // Engine.Light defaults: +1
           "card and charms fixes invalidate only their two scene caches");
     const auto broom=temporary.path/"map2.hpvrscene";
     {Writer writer(broom,2,fingerprint);writer.U32(42);writer.Finish();}
@@ -68,12 +69,29 @@ int main(){try{
     const auto stale=temporary.path/"old-map2.hpvrscene";WriteBytes(stale,old_broom);
     Rejected([&]{Reader reader(stale,2,fingerprint);},"C55 broom cache must not mask C56 fixes");
     Example expected;Save(good,fingerprint,expected);
-    Check(hpvr::quest::kQuestMaps.size()==5&&hpvr::quest::FindQuestMap(0)->package_path=="Maps/Lev_Tut1.unr"&&
+    Check(hpvr::quest::kQuestMaps.size()==30&&hpvr::quest::FindQuestMap(0)->package_path=="Maps/Lev_Tut1.unr"&&
           hpvr::quest::FindQuestMap(1)->package_path=="Maps/Lev_Tut1b.unr"&&
           hpvr::quest::FindQuestMap(2)->package_path=="Maps/Lev_Tut2.unr"&&
           hpvr::quest::FindQuestMap(3)->package_path=="Maps/Lev_Tut3.unr"&&
-          hpvr::quest::FindQuestMap(4)->package_path=="Maps/Lev_Tut3b.unr","stable five-map descriptors");
-    Check(!hpvr::quest::FindQuestMap(5)&&!hpvr::quest::FindQuestMap(std::numeric_limits<unsigned>::max()),
+          hpvr::quest::FindQuestMap(4)->package_path=="Maps/Lev_Tut3b.unr"&&hpvr::quest::FindQuestMap(5)->package_path=="Maps/Lev2_HogFront.unr"&&
+          hpvr::quest::FindQuestMap(8)->package_path=="Maps/Lev2_HogFront_2.unr","stable shipped descriptors (HF2 declared)");
+    Check(hpvr::quest::FindQuestMap(6)->package_path=="Maps/Lev2_Inc_A.unr"&&hpvr::quest::FindQuestMap(13)->package_path=="Maps/Lev2_Quid1.unr"&&
+          hpvr::quest::IsShippedQuestMap(6)==hpvr::quest::kShipFullCampaign&&hpvr::quest::IsShippedQuestMap(13)==hpvr::quest::kShipFullCampaign&&
+          hpvr::quest::kPlayableQuestMapCount==(hpvr::quest::kShipFullCampaign?30U:6U)&&hpvr::quest::kShippedQuestMapCount==hpvr::quest::kPlayableQuestMapCount,
+          "campaign rows 6-13 are declared and ship with the campaign");
+    Check(hpvr::quest::FindQuestMap(14)->package_path=="Maps/Lev3_Intro.unr"&&hpvr::quest::FindQuestMap(29)->package_path=="Maps/Snapes_Office.unr"&&
+          hpvr::quest::IsShippedQuestMap(14)==hpvr::quest::kShipFullCampaign&&hpvr::quest::IsShippedQuestMap(29)==hpvr::quest::kShipFullCampaign,"campaign rows 14-29 are declared and ship with the campaign");
+    Check(hpvr::quest::FindQuestMap(18)->package_path=="Maps/Lev3_DungeonB.unr"&&hpvr::quest::IsShippedQuestMap(18)==hpvr::quest::kShipFullCampaign&&
+          hpvr::quest::FindQuestMap(26)->package_path=="Maps/Lev5_FlyKeys.unr"&&hpvr::quest::cache::CookRevision(26)==7,
+          "rows 18 and 26 keep their packages and cook revisions");
+    // Row 20 (Lev3_Troll alcove creatures) moved 2 -> 3; row 19 keeps 2.
+    {   // The revision of every map, spelled out so that a change is always deliberate.
+        constexpr std::array<std::uint32_t,23> preview{57,59,9,9,54,54,59,55,11,9,50,56,55,5,9,57,55,53,54,55,7,51,53};
+        bool same=true;for(unsigned m=6;m<=28;++m)same=same&&CookRevision(m)==preview[m-6];
+        Check(same&&CookRevision(4)==82&&CookRevision(5)==98/*foliage*//* map-5 lights, LightRadiusInner + statue yaw + contrast */&&kCookRevision==45,"preview cook revisions");
+        Check(CookRevision(29)==4,"Snapes_Office cook revision");
+    }
+    Check(!hpvr::quest::FindQuestMap(30)&&!hpvr::quest::FindQuestMap(std::numeric_limits<unsigned>::max()),
           "unknown map descriptors rejected");
     const auto flying=temporary.path/"map2.hpvc";
     {Writer writer(flying,2,fingerprint);writer.U32(202);writer.Finish();}
@@ -83,11 +101,11 @@ int main(){try{
     {Writer writer(returning,4,fingerprint);writer.U32(404);writer.Finish();}
     {Reader reader(returning,4,fingerprint);Check(reader.U32()==404,"return-map cache round trip");reader.Finish();}
     Rejected([&]{Reader reader(returning,3,fingerprint);},"return-map cache cannot be read as charms");
-    Rejected([&]{Writer writer(temporary.path/"unsupported.hpvc",5,fingerprint);},"unknown cache writer map rejected");
+    Rejected([&]{Writer writer(temporary.path/"unsupported.hpvc",static_cast<std::uint32_t>(hpvr::quest::kQuestMaps.size()),fingerprint);},"unknown cache writer map rejected");
     Example loaded;loaded.name="untouched";Check(Load(good,fingerprint,&loaded)&&loaded==expected,"typed stream round trip");
     const auto good_bytes=ReadBytes(good);
     Check(std::string(reinterpret_cast<const char*>(good_bytes.data()),8)=="HPVRSCN1","portable magic");
-    Check(detail::ReadLE(good_bytes.data()+8,4)==1&&detail::ReadLE(good_bytes.data()+12,4)==45,"schema and cook revision envelope");
+    Check(detail::ReadLE(good_bytes.data()+8,4)==kSchema&&detail::ReadLE(good_bytes.data()+12,4)==51,"schema and cook revision envelope");  // map 1: bMasked 45 -> 46, light defaults 46 -> 47, baker change 47 -> 48, 48 -> 49 -> 50
     Check(good_bytes[kHeaderSize]==17&&good_bytes[kHeaderSize+1]==0&&good_bytes[kHeaderSize+4]==175,"scalar little-endian encoding");
     const auto invalid=temporary.path/"invalid.hpvrscene";
     Example sentinel;sentinel.name="live scene remains unchanged";sentinel.unsigned_value=999;

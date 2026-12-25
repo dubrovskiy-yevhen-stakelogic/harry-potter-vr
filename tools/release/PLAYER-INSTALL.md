@@ -1,25 +1,32 @@
-# Harry Potter VR РІР‚вЂќ Quest demo installation
+# Harry Potter VR installation
 
-This is an unofficial standalone Quest 3 port. The installer selects all maps
-declared by its matching release manifest automatically. Supported levels include
-the opening level, Flipendo Challenge, Broomstick Training, Alohomora / Charms and Hogwarts Return.
-The release contains the APK, an offline voice-recognition model and Windows
-import tools, **not game assets, player recordings or saves**.
+Harry Potter VR is an unofficial port for Quest 3 and PC VR. One release ZIP holds
+both versions and one installer, which prepares all 30 levels from your own copy
+of the game. The ZIP contains the Quest APK, the PC VR program, an offline
+voice-recognition model and Windows import tools, **not game assets, player recordings or saves**.
+
+| You want to play on | Run | Then start |
+| --- | --- | --- |
+| Quest 3, standalone | `INSTALL.bat` | Harry Potter VR in **Unknown Sources** on the headset |
+| Quest 3, without a PC | see [Setup on the headset](#setup-on-the-headset) | the same |
+| SteamVR, Meta Quest Link, Virtual Desktop | `INSTALL-PCVR.bat` | `PLAY-PCVR.bat` or the launcher for your software |
+
+PC VR details, controls and saves are in `PCVR-README.md` beside this file
+(`tools/release/pcvr/README.md` in the source repository).
 
 ## Requirements
 
 - Your own installed US PC copy of *Harry Potter and the Sorcerer's Stone*
-  (2001). Other editions and modified packages are not supported by this demo.
-- Windows with PowerShell 5.1 or newer and the Microsoft Visual C++ x64 runtime.
-  If Windows reports missing `VCRUNTIME140` or `MSVCP140`, install Microsoft's
-  redistributable, not individual DLLs from download sites.
-- Quest 3 in developer mode, with USB debugging authorized for this PC.
-- Android Platform Tools (`adb.exe`) are downloaded from Google if missing.
+  (2001). Other editions and modified packages are not supported.
+- 64-bit Windows 10 or 11 with PowerShell 5.1 or newer. The Microsoft Visual C++ runtime
+  that the tools need is in the ZIP.
+- For Quest: a Quest 3 in developer mode, with USB debugging authorized for this PC.
+  Android Platform Tools (`adb.exe`) are downloaded from Google if missing.
   On the first download, review the Android SDK terms and type `YES` to accept.
 - FFmpeg is downloaded automatically if it is not already installed. The first
   download needs internet access (about 106 MB); later installs reuse its cache.
-- Space on both PC and headset for the imported packages, decoded audio and
-  prepared scenes (when supported by the bundled APK).
+- Free space: 4 GB on the PC while installing. The installed data takes 3 GB
+  on the headset, or on the PC for PC VR.
 
 Extract the entire ZIP into a folder outside the PC game installation. Obtain it
 from the author's trusted release channel: the hash manifest checks file
@@ -27,11 +34,11 @@ integrity, not the identity of an untrusted download.
 
 ## Install
 
-Double-click `INSTALL.bat` and enter the game
-folder containing `Maps`, `Textures`, `Sounds`, `Music` and `system`.
+Double-click `INSTALL.bat` (Quest) or `INSTALL-PCVR.bat` (PC VR) and enter the game
+folder containing `Maps`, `Textures`, `Sounds`, `Music` and `system`. You can paste
+the path or drop the folder on the window; quotes around the path are fine.
 Missing FFmpeg and ADB are downloaded and cached automatically. The banner
-must say `HPVR installer revision 9`. The selected maps should be `0, 1, 2, 3, 4`
-for version 0.1.4 (older releases retain their declared selection).
+must say `Harry Potter VR installer (revision 10)` and the installer must announce 30 levels.
 To use existing tools explicitly:
 
 ```powershell
@@ -40,10 +47,9 @@ To use existing tools explicitly:
 
 Import success requires matching file hashes and a successful access check.
 Shell ownership of copied data is normal. The installer adds `o+rx` to HP data
-directories and `o+r` to imported files. New APKs return `DATA_ACCESS=PASS` after
-opening imported files from the app's own background process, without opening
-the VR activity. Older APKs check mode bits; if emulated storage masks them,
-update the APK to obtain a reliable access check. The installer
+directories and `o+r` to imported files. The app returns `DATA_ACCESS=PASS` after
+opening imported files from its own background process, without opening
+the VR activity. The installer
 does not use `777`, change ownership or modify saves/settings. A failed permission
 check stops installation rather than reporting false success. Start the app only
 after a complete successful import. This installer uses Windows host tools;
@@ -81,52 +87,51 @@ offline preparation do not require a download or the license prompt.
 If no authorized headset is found, enable developer mode, connect a USB data
 cable, put on the headset and accept its USB debugging prompt, then rerun.
 
-Preparation takes several minutes. The installer checks hashes, prepares the
-required game packages, audio and supported scenes in a private working directory, installs the
-APK, then imports data with SHA-256 readback. It does not edit or start the PC
-game, import PC executables/DLLs, launch the Quest app, uninstall an app, or write
-saves/settings.
+The installer checks hashes, prepares the game packages, the audio and all 30 levels
+in a private working directory, and shows how much is left. On the test PC
+(12 cores, busy with other work) this took 11 to 14 minutes; an older PC needs longer. Then it installs the APK and copies
+the data to the headset with SHA-256 readback, or moves the data into place for PC VR.
+It does not edit or start the original game, import PC executables/DLLs, launch the
+VR game, uninstall an app, or write saves/settings.
 
-Matching version 43 and newer kits include a scene-preparation tool. It converts
-the selected level's geometry, textures and other supported scene data on the PC,
-then independently verifies the generated cache before transfer. This moves
-preparation work out of headset loading; it does not remove GPU initialization
-or guarantee an instant first launch. Progress and per-level reports are shown
-during installation. No additional game downloads are used.
+Levels are prepared several at a time. The number depends on the free memory and
+the processor. On a PC that must stay responsive, or if it runs out of memory, add `-Workers 1`.
 
-Version 0.1.4 declares `mapIds: [0, 1, 2, 3, 4]` in `release-manifest.json`.
-A normal double-click install imports packages and audio for every declared
-level, then prepares and verifies each scene cache. No extra map option is needed.
-Use in-game level selection to start a restored map from the beginning.
-The original input folder must include `Maps/Lev_Tut3.unr` and `Maps/Lev_Tut3b.unr`
-for the fourth and fifth maps. A folder imported for an older demo may not
-contain all the packages required by this release.
+The original game folder must be complete: all files of the 30 levels are checked at the start,
+and a missing file is named in the error. Data from an older version of this port is replaced;
+saves are not touched. `-SkipScenePreparation` is available for troubleshooting only; levels then
+load much more slowly on Quest. Do not mix tools or prepared data from different releases.
 
-Older release manifests without `mapIds` retain the original one-map default;
-merely having a second map beside the first does not enable it. `-IncludeChallenge`
-remains a compatibility option for older development builds that support the
-challenge. It cannot add second-level support to the original one-map APK.
-Older kits without a matching scene-preparation tool explicitly report that
-they import packages/audio only and will rebuild geometry on the headset.
-Do not mix a preparation tool or cache from another release into an old kit.
-`-SkipScenePreparation` is available for troubleshooting; it deliberately keeps
-the slower headset-preparation fallback and is not recommended for normal use.
-
-After `INSTALL=PASS DATA_IMPORT=PASS`, open **Harry Potter VR Demo** in the
+After `INSTALL=PASS DATA_IMPORT=PASS`, open **Harry Potter VR** in the
 headset's Unknown Sources list.
+
+## Setup on the headset
+
+The Quest app can prepare the game by itself, without a PC.
+
+1. Copy the whole installed US PC game folder to the headset, for example to `Download/HP`.
+2. Install the app with VR Mods Hub 0.3.0 or later, or install `HPVR-Quest.apk` from this ZIP, and start it.
+3. The app opens a normal window. Press **Choose the game folder**, open your folder, press
+   **Use this folder** and allow access. Android does not let you choose `Download` itself, only a folder in it.
+4. Wait about 10 minutes with the headset on. The app copies the game, checks it and prepares all 30 levels
+   and the sounds. It needs about 3.5 GB of free space. Then the game starts by itself.
+
+If the setup is interrupted, start the app again: it continues where it stopped. Afterwards you
+can delete your copy in `Download`. The app has no network access and does not change that copy. An app updated from
+0.1.4.1 asks for the folder once, because the new levels need it; saves are kept. Data that
+the PC installer put on the headset is replaced.
 
 ## Existing builds
 
 The app ID is `io.github.hpvr.quest`. If Android reports
-`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, the installed app has a different signing
-key. **Do not uninstall it to bypass the error: that can erase saves, settings
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, or the installer says so before it starts the
+preparation, the installed app has a different signing key. **Do not uninstall it to bypass the error: that can erase saves, settings
 and imported data. Contact the author for migration.** The installer does not
 uninstall apps or bypass downgrade protection.
 
-Version 0.1.4 uses Android version code 85. Updating an earlier public release
-requires the same release certificate; a higher version number alone cannot
-resolve a different signing key. Use the complete matching installer kit
-to add the new level's packages and prepared cache, not just its APK.
+Version 0.9.0 uses Android version code 101. It updates any earlier public release in place and
+keeps its saves. When you update from a PC, use the complete installer kit, not just the APK: the new version
+needs newly prepared data for every level.
 
 ## Offline preparation and storage
 
@@ -136,17 +141,21 @@ To prepare and validate data without installing or using ADB:
 .\tools\INSTALL-HPVR.ps1 -GamePath 'C:\Program Files\HP' -FfmpegPath 'C:\ffmpeg\bin\ffmpeg.exe' -PrepareOnly
 ```
 
+Add `-Platform PCVR` to prepare the PC VR data.
+
 `PREPARE=PASS` means local conversion succeeded, not installation. A later normal
 install creates a fresh working folder; it does not reuse the previous one.
 Use `-WorkRoot 'D:\HPVR-PrivateData'` for a different working location outside both
 the release and the original game directories.
 
 The default working location is `%LOCALAPPDATA%\HPVR\PrivateData\import-...`.
-The installer prints the exact path. After a successful import, that one folder
-may be removed to reclaim PC storage. It is retained after errors for diagnosis.
+The installer prints the exact path and removes the folder after a successful installation
+(`-KeepWorkingData` keeps it). It is retained after errors and after `-PrepareOnly`; you
+may delete it, and older `import-...` folders, at any time.
 Do not distribute it: it contains your game packages, decoded audio and derived
 scene data.
 
+PC VR data is stored in `%LOCALAPPDATA%\HPVR\PCVR\HP`; pass `-PcvrDataRoot` for another folder.
 On Quest, data is stored under:
 
 ```text
@@ -157,24 +166,21 @@ On Quest, data is stored under:
 music, mono speech/effects. Import uses external storage and works with the
 non-debuggable release; private saves are separate.
 
-`HP/Cache/Scenes/map-0.hpvc` is the prepared first map, `map-1.hpvc` is the
-prepared Flipendo Challenge, `map-2.hpvc` is Broomstick Training,
-`map-3.hpvc` is Alohomora / Charms, and `map-4.hpvc` is Hogwarts Return.
-All five are generated and verified by default for 0.1.4. Only these
-selected cache files are transferred; their SHA-256 hashes are checked on the
-headset along with the other imported files. They remain private game-derived
-data and are never included in the public release ZIP. If a cache is missing or
-incompatible, the matching runtime can rebuild the scene from the owned game
-packages instead; rerun the installer from a matching kit to restore preparation.
+`HP/Cache/Scenes/map-0.hpvc` to `map-29.hpvc` are the prepared levels, in the
+order of the story. Their SHA-256 hashes are checked on the
+headset along with the other imported files. They are private game-derived
+data and are never included in the public release ZIP. On Quest, a missing or
+incompatible file makes the game rebuild that level from the game packages, which is slow;
+rerun the installer from the matching release to restore it.
 
 ## Voice casting and privacy
 
-Voice casting is optional. When enabled, it uses the headset microphone with
-Android's microphone permission and recognizes spells locally; it does not need
+Voice casting is optional. When enabled, it uses the headset microphone (on Quest with
+Android's microphone permission, on PC the Windows default microphone) and recognizes spells locally; it does not need
 an online speech service. The player build does not save voice recordings.
 It is an experimental feature; some
-pronunciations may be missed. Voice and gesture casting are disabled during
-Broomstick Training. The in-game Controls submenu explains each casting mode.
+pronunciations may be missed. Voice and gesture casting are disabled while
+flying. The in-game Controls submenu explains each casting mode.
 Private diagnostic recordings, test audio and diagnostic APKs are not part of
 this release. The model's license notices are included in `THIRD-PARTY/`.
 

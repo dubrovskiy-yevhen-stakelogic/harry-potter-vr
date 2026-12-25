@@ -2,6 +2,10 @@
 // This schema stores fresh CPU preparation, never a running scene or save state.
 namespace prepared_codec {
 constexpr std::uint32_t kSchema = 1;
+// Schema 2 stores vertices, textures and lightmaps through the
+// lossless cook_compression codec. Readers accept both schemas; the decoded
+// PreparedGeometry is bit-identical, so the cook revision is unchanged.
+constexpr std::uint32_t kCompactSchema = 2;
 constexpr std::uint64_t kMaxVertices = 22000000;
 constexpr std::uint64_t kMaxTriangles = 4000000;
 constexpr std::uint64_t kMaxBytes = 1024ULL*1024ULL*1024ULL;
@@ -10,6 +14,10 @@ constexpr std::uint64_t kMaxFrontendVertexReserve = 1048576;
 // Transient original gnome clips are appended after cache validation on map 1.
 constexpr std::uint64_t kMaxRuntimeVertexReserve = kMaxFrontendVertexReserve + 600000;
 constexpr std::uint64_t kTextureCapacityBytes = 256ULL*256ULL*256ULL*4ULL;
+// The frontend appends about 115 layers (folio cards and level HUDs included), so a full world
+// needs more than 256 in all. Every row reserves for them, not only the sneak rows.
+constexpr std::uint64_t kFrontendTextureReserveBytes = 160ULL*256ULL*256ULL*4ULL;
+constexpr std::uint64_t ReservedTextureBytes(std::uint64_t cooked){return std::max(kTextureCapacityBytes,cooked+kFrontendTextureReserveBytes);}
 constexpr std::uint32_t kMaxString = 4096;
 using Reader = cache::Reader;
 using Writer = cache::Writer;
@@ -58,9 +66,76 @@ std::vector<std::uint8_t> TextureArray(Reader& r,std::uint64_t expected,bool fro
     if(count!=expected||count>kTextureCapacityBytes)
         throw cache::CacheError("prepared texture payload size mismatch");
     std::vector<std::uint8_t> values;
-    values.reserve(static_cast<std::size_t>(frontend_reserve?kTextureCapacityBytes:count));
+    values.reserve(static_cast<std::size_t>(frontend_reserve?ReservedTextureBytes(count):count));
     values.resize(static_cast<std::size_t>(count));
     if(count)r.Raw(values.data(),count);return values;
+}
+// ---- compact (lossless) payload, see quest_cook_compression.h ----
+namespace compact = cook_compression;
+// Baked animation repeats every frame at the mesh vertex count: those strides
+// are the copy/predictor distances, weighted by how many vertices use them.
+std::vector<std::uint32_t> RepeatDistances(const PreparedGeometry& g){
+    std::map<std::uint32_t,std::uint64_t> weight;
+    for(const auto& a:g.characters)for(const auto& [name,c]:a.clips)weight[a.vertex_count]+=std::uint64_t(a.vertex_count)*c.frame_count;
+    for(const auto& b:g.beans)weight[b.count]+=std::uint64_t(b.count)*b.frames;
+    for(const auto& k:g.knights)weight[k.count]+=std::uint64_t(k.count)*k.frames;
+    for(const auto& p:g.challenge_props)weight[p.count]+=std::uint64_t(p.count)*(1U+p.animation_frames+p.settled_frames);
+    for(const auto& d:g.doors)weight[d.vertex_count]+=d.vertex_count;
+    weight[3]+=1;weight[6]+=1;
+    std::vector<std::pair<std::uint64_t,std::uint32_t>> ranked;
+    for(const auto& [distance,w]:weight)if(distance)ranked.push_back({w,distance});
+    std::ranges::sort(ranked,[](const auto& a,const auto& b){return a.first!=b.first?a.first>b.first:a.second<b.second;});
+    std::vector<std::uint32_t> distances;
+    for(const auto& [w,distance]:ranked)if(distances.size()<compact::kMaxDistances)distances.push_back(distance);
+    return distances;
+}
+void CompactVertices(Writer& w,const std::vector<GpuVertex>& values,const std::vector<std::uint32_t>& distances){
+    w.U64(values.size());
+    const auto* base=reinterpret_cast<const std::uint8_t*>(values.data());
+    w.Bytes(compact::Encode(base,values.size(),{12,sizeof(GpuVertex),0},distances));
+    w.Bytes(compact::Encode(base,values.size(),{sizeof(GpuVertex)-12,sizeof(GpuVertex),12},distances));
+}
+std::vector<GpuVertex> CompactVertices(Reader& r,std::uint64_t extra_capacity){
+    if(extra_capacity>kMaxRuntimeVertexReserve)throw cache::CacheError("invalid prepared geometry reserve");
+    const auto count=r.U64();
+    if(count>kMaxVertices)throw cache::CacheError("prepared vertex count exceeds limit");
+    const auto positions=r.Bytes(kMaxBytes),attributes=r.Bytes(kMaxBytes);
+    try{
+        if(compact::EncodedCount(positions,12)!=count||compact::EncodedCount(attributes,sizeof(GpuVertex)-12)!=count)
+            throw cache::CacheError("compact vertex stream count mismatch");
+        std::vector<GpuVertex> values;
+        values.reserve(static_cast<std::size_t>(count+extra_capacity));
+        values.resize(static_cast<std::size_t>(count));
+        auto* base=reinterpret_cast<std::uint8_t*>(values.data());
+        compact::Decode(positions,base,count,{12,sizeof(GpuVertex),0});
+        compact::Decode(attributes,base,count,{sizeof(GpuVertex)-12,sizeof(GpuVertex),12});
+        return values;
+    }catch(const compact::CompressionError& error){throw cache::CacheError(error.what());}
+}
+void CompactImage(Writer& w,const std::vector<std::uint8_t>& values,std::vector<std::uint32_t> distances){
+    w.U64(values.size());w.Bytes(compact::EncodeBytes(values,4,distances));
+}
+std::vector<std::uint8_t> CompactImage(Reader& r,std::uint64_t expected,std::uint64_t capacity){
+    const auto count=r.U64();
+    if(count!=expected||count>kMaxBytes||count%4)throw cache::CacheError("prepared image payload size mismatch");
+    const auto blob=r.Bytes(kMaxBytes);
+    try{
+        if(compact::EncodedCount(blob,4)*4!=count)throw cache::CacheError("compact image count mismatch");
+        std::vector<std::uint8_t> values;
+        values.reserve(static_cast<std::size_t>(std::max(capacity,count)));
+        values.resize(static_cast<std::size_t>(count));
+        compact::DecodeBytes(blob,values,4);
+        return values;
+    }catch(const compact::CompressionError& error){throw cache::CacheError(error.what());}
+}
+// Digest of the arrays the compact payload encodes (vertex, texture and
+// lightmap bytes); the cook tool compares it across write and read-back.
+std::uint64_t PreparedPayloadDigestImpl(const PreparedGeometry& g){
+    cache::detail::Hash64 hash;
+    hash.Integer(g.vertices.size());hash.Update(g.vertices.data(),g.vertices.size()*sizeof(GpuVertex));
+    hash.Integer(g.textures.size());hash.Update(g.textures.data(),g.textures.size());
+    hash.Integer(g.lightmaps.size());hash.Update(g.lightmaps.data(),g.lightmaps.size());
+    return hash.Finish();
 }
 template<class T,class Write> void Array(Writer& w,const std::vector<T>& values,Write write){
     w.U32(static_cast<std::uint32_t>(values.size()));
@@ -108,6 +183,10 @@ void Character(Writer& w,const CharacterDraw& a){
     w.U32(a.first_vertex);w.U32(a.vertex_count);w.I32(a.actor_reference);String(w,a.object_name);String(w,a.class_name);
     Vec(w,a.collision_center);Vec(w,a.base_origin);Vec(w,a.cutscene_offset);Vec(w,a.visual_minimum);Vec(w,a.visual_maximum);
     w.F32(a.collision_radius);w.F32(a.collision_min_y);w.F32(a.collision_max_y);w.Bool(a.staged);
+    if(AsciiFold(a.class_name)=="hub5.fluffy"){w.U32(static_cast<std::uint32_t>(a.bone_sockets.size())); // head BonePos sockets
+        for(const auto& [name,at]:a.bone_sockets){String(w,name);Vec(w,at);}
+        w.U32(static_cast<std::uint32_t>(a.anim_notifies.size())); // clip notifies
+        for(const auto& [name,time]:a.anim_notifies){String(w,name);w.F32(time);}}
 }
 CharacterDraw Character(Reader& r){
     CharacterDraw a;a.player=r.Bool();a.flying=r.Bool();a.child_template=r.Bool();a.enabled=r.Bool();
@@ -118,7 +197,16 @@ CharacterDraw Character(Reader& r){
     a.active_clip=String(r);a.animation_time=r.F32();a.base_yaw=r.F32();a.yaw=r.F32();a.desired_yaw=r.F32();
     a.first_vertex=r.U32();a.vertex_count=r.U32();a.actor_reference=r.I32();a.object_name=String(r);a.class_name=String(r);
     a.collision_center=Vec(r);a.base_origin=Vec(r);a.cutscene_offset=Vec(r);a.visual_minimum=Vec(r);a.visual_maximum=Vec(r);
-    a.collision_radius=r.F32();a.collision_min_y=r.F32();a.collision_max_y=r.F32();a.staged=r.Bool();return a;
+    a.collision_radius=r.F32();a.collision_min_y=r.F32();a.collision_max_y=r.F32();a.staged=r.Bool();
+    if(AsciiFold(a.class_name)=="hub5.fluffy"){const auto sockets=r.U32();r.CheckCount(sockets,8,16);
+        for(std::uint32_t i=0;i<sockets;++i){auto name=String(r);const auto at=Vec(r);
+            if(!std::ranges::all_of(at,[](float v){return std::isfinite(v);}))throw cache::CacheError("prepared bone socket is not finite");
+            a.bone_sockets.emplace_back(std::move(name),at);}
+        const auto notifies=r.U32();r.CheckCount(notifies,64,8);
+        for(std::uint32_t i=0;i<notifies;++i){auto name=String(r);const float time=r.F32();
+            if(!std::isfinite(time)||time<0||time>1)throw cache::CacheError("prepared animation notify time is outside 0..1");
+            a.anim_notifies.emplace_back(std::move(name),time);}}
+    return a;
 }
 void Bean(Writer& w,const BeanDraw& b){
     w.I32(b.actor_reference);w.U32(b.first);w.U32(b.count);Vec(w,b.position);w.U32(b.kind);w.U32(b.frames);
@@ -194,8 +282,9 @@ bool ValidatePreparedGeometry(const PreparedGeometry& g,std::string* reason=null
     if(reason)reason->clear();
     const auto reject=[&](const char* detail){if(reason)*reason=detail;return false;};
     if(!Dimensions(g)||g.vertices.empty()||g.vertices.size()>kMaxVertices||g.vertices.size()%3||
-        !g.map_vertices||g.map_vertices%3||!g.fixture_vertices||g.fixture_vertices%3||
-        std::uint64_t(g.map_vertices)+g.fixture_vertices>g.vertices.size()||!g.fixture_actors||g.fixture_actors>32768||
+        // A map without placed props (Lev2_Quid1) has zero fixtures; vertices and actors must agree.
+        !g.map_vertices||g.map_vertices%3||(!g.fixture_vertices!=!g.fixture_actors)||g.fixture_vertices%3||
+        std::uint64_t(g.map_vertices)+g.fixture_vertices>g.vertices.size()||g.fixture_actors>32768||
         g.textures.size()!=std::uint64_t(g.texture_width)*g.texture_height*g.texture_layers*4||
         g.lightmaps.size()!=std::uint64_t(g.lightmap_width)*g.lightmap_height*4||
         !g.decoded_lightmaps||g.decoded_lightmaps>1000000||g.decoded_textures>1000000||g.fallback_materials>1000000||
@@ -248,13 +337,15 @@ bool ValidatePreparedGeometry(const PreparedGeometry& g,std::string* reason=null
     if(g.character_frame_vertices!=g.characters.front().vertex_count)return reject("first character vertex count");
     for(const auto& [first,count]:clips){if(first!=expected)return reject("character clip continuity");expected+=count;}
     ids.clear();
+    std::set<std::array<std::uint32_t,3>> bean_ranges;  // frogs share one range
     for(const auto& b:g.beans){
         const auto count=std::uint64_t(b.count)*b.frames;
+        const bool shared=b.kind==1&&!bean_ranges.insert({b.first,b.count,b.frames}).second;
         if(b.actor_reference<=0||!ids.insert(b.actor_reference).second||b.source_actor<0||b.kind>4||
-            b.first!=expected||!b.frames||b.frames>4096||!Range(b.first,count,g.vertices.size())||
+            (!shared&&b.first!=expected)||!b.frames||b.frames>4096||!Range(b.first,count,g.vertices.size())||
             !FiniteVector(b.position)||!FiniteVector(b.emission)||!Finite(b.duration)||b.duration<=0||
             !Finite(b.yaw)||!Finite(b.emission_time)||b.emission_time<0||b.emission_time>1)return reject("pickup layout or state");
-        expected+=count;
+        if(!shared)expected+=count;
     }
     if(expected!=g.vertices.size())return reject("unreferenced vertex tail");
     for(const auto& k:g.knights){const auto count=std::uint64_t(k.count)*k.frames;
@@ -286,13 +377,18 @@ bool ValidatePreparedGeometry(const PreparedGeometry& g,std::string* reason=null
 [[maybe_unused]] void WritePreparedGeometry(cache::Writer& w,const PreparedGeometry& g){
     using namespace prepared_codec;
     if(!ValidatePreparedGeometry(g))throw cache::CacheError("invalid prepared geometry");
-    w.U32(kSchema);
+    w.U32(kCompactSchema);
     w.U32(g.texture_width);w.U32(g.texture_height);w.U32(g.texture_layers);
     w.U32(g.lightmap_width);w.U32(g.lightmap_height);
     w.U32(g.map_vertices);w.U32(g.fixture_vertices);w.U32(g.fixture_actors);
     w.U32(g.character_frame_vertices);w.U32(g.animation_frames);
     w.U32(g.decoded_lightmaps);w.U32(g.decoded_textures);w.U32(g.fallback_materials);
-    RawArray(w,g.vertices);w.Bytes(g.textures);w.Bytes(g.lightmaps);RawArray(w,g.collision);RawArray(w,g.prop_aim);
+    // Lossless compact arrays (schema 2).
+    const auto distances=RepeatDistances(g);
+    CompactVertices(w,g.vertices,distances);
+    CompactImage(w,g.textures,{1,256,512,65536});
+    CompactImage(w,g.lightmaps,{1,g.lightmap_width});
+    RawArray(w,g.collision);RawArray(w,g.prop_aim);
     Array(w,g.doors,[](Writer& a,const auto& b){Door(a,b);});
     Array(w,g.characters,[](Writer& a,const auto& b){Character(a,b);});
     Array(w,g.beans,[](Writer& a,const auto& b){Bean(a,b);});
@@ -302,11 +398,13 @@ bool ValidatePreparedGeometry(const PreparedGeometry& g,std::string* reason=null
     Array(w,g.glows,[](Writer& a,const auto& b){Glow(a,b);});
     Array(w,g.targets,[](Writer& a,const auto& b){Target(a,b);});
 }
+[[maybe_unused]] std::uint64_t PreparedPayloadDigest(const PreparedGeometry& g){return prepared_codec::PreparedPayloadDigestImpl(g);}
 PreparedGeometry ReadPreparedGeometry(cache::Reader& r,std::uint64_t frontendVertexReserve=0){
     using namespace prepared_codec;
     if(frontendVertexReserve>kMaxRuntimeVertexReserve)
         throw cache::CacheError("frontend vertex reserve exceeds limit");
-    if(r.U32()!=kSchema)throw cache::CacheError("unsupported prepared geometry schema");
+    const auto schema=r.U32();
+    if(schema!=kSchema&&schema!=kCompactSchema)throw cache::CacheError("unsupported prepared geometry schema");
     PreparedGeometry g;
     g.texture_width=r.U32();g.texture_height=r.U32();g.texture_layers=r.U32();
     g.lightmap_width=r.U32();g.lightmap_height=r.U32();
@@ -314,10 +412,17 @@ PreparedGeometry ReadPreparedGeometry(cache::Reader& r,std::uint64_t frontendVer
     g.character_frame_vertices=r.U32();g.animation_frames=r.U32();
     g.decoded_lightmaps=r.U32();g.decoded_textures=r.U32();g.fallback_materials=r.U32();
     if(!Dimensions(g))throw cache::CacheError("invalid prepared image dimensions");
-    g.vertices=RawArray<GpuVertex>(r,kMaxVertices,frontendVertexReserve);
     const auto texture_bytes=std::uint64_t(g.texture_width)*g.texture_height*g.texture_layers*4;
     const auto lightmap_bytes=std::uint64_t(g.lightmap_width)*g.lightmap_height*4;
-    g.textures=TextureArray(r,texture_bytes,frontendVertexReserve!=0);g.lightmaps=r.Bytes(lightmap_bytes);
+    if(schema==kCompactSchema){
+        if(texture_bytes>kTextureCapacityBytes)throw cache::CacheError("prepared texture payload size mismatch");
+        g.vertices=CompactVertices(r,frontendVertexReserve);
+        g.textures=CompactImage(r,texture_bytes,frontendVertexReserve!=0?ReservedTextureBytes(texture_bytes):texture_bytes);
+        g.lightmaps=CompactImage(r,lightmap_bytes,lightmap_bytes);
+    }else{
+        g.vertices=RawArray<GpuVertex>(r,kMaxVertices,frontendVertexReserve);
+        g.textures=TextureArray(r,texture_bytes,frontendVertexReserve!=0);g.lightmaps=r.Bytes(lightmap_bytes);
+    }
     if(g.textures.size()!=texture_bytes||g.lightmaps.size()!=lightmap_bytes)
         throw cache::CacheError("prepared image payload size mismatch");
     g.collision=RawArray<CollisionTriangle>(r,kMaxTriangles);

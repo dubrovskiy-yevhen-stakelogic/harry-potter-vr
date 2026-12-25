@@ -76,7 +76,7 @@ void SignedLightsAndMoverTransform() {
           "NonIncidence is independent of wall orientation");
     const std::array<std::array<float, 3>, 3> rotation{{{0, 1, 0}, {-1, 0, 0}, {0, 0, 1}}};
     const auto moved = BuildAuthoredDarkLightPush(lights, {0, 0, 0}, {3, 2, 1}, rotation);
-    // world (6,0,0) expressed in this translated/rotated brush frame.
+    // World (6,0,0) expressed in this translated/rotated brush frame.
     Check(std::abs(wall - EvaluateAuthoredDarkLightPush({-2, -3, -1}, moved)[0]) < 1e-6F,
           "moving and rotating a brush does not move the world's dark-light sphere");
     const auto absent = BuildAuthoredDarkLightPush({}, {}, {}, identity);

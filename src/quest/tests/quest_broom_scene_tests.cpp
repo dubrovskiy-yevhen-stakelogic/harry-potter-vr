@@ -193,7 +193,22 @@ void SharedHoopPose(BroomRuntime state, const BroomVisuals& visuals) {
     Check(BuildBroomHoopVertices(state, visuals, 0, view, before.data(), 5) == 0, "incomplete quad buffer rejected");
     Check(BuildBroomHoopVertices(state, visuals, 0, view, nullptr, before.size()) == 0, "null particle buffer rejected");
     state.active = false;
+    state.phase = 2;
     Check(BuildBroomHoopVertices(state, visuals, 0, view, before.data(), before.size()) == 0, "inactive lesson draws no hoops");
+    // GameIntro shows the first hoops of the course; a hit hoop grows and fades for 0.7 s.
+    state.phase = 0;state.path = 0;state.stage = 0;state.route.next_index = 1;
+    Check(BuildBroomHoopVertices(state, visuals, .25F, view, before.data(), before.size()) > 0, "the introduction shows the hoops");
+    state.phase = 1;state.active = true;state.route.next_index = 0;
+    AdvanceBroomHoops(state, .02F);
+    Check(state.vanishing.empty() && state.shown.size() == 3, "three hoops are up");
+    const auto hit = state.shown.front();
+    state.route.next_index = 1;
+    AdvanceBroomHoops(state, .02F);
+    Check(state.vanishing.size() == 1 && state.vanishing.front().first == hit, "the hit hoop goes out");
+    const auto with = BuildBroomHoopVertices(state, visuals, .25F, view, before.data(), before.size());
+    for (int i = 0; i < 40; ++i) AdvanceBroomHoops(state, .02F);
+    const auto without = BuildBroomHoopVertices(state, visuals, .25F, view, after.data(), after.size());
+    Check(state.vanishing.empty() && with > without && without > 0, "and is gone after 0.7 s");
 }
 
 void SyntheticHoopPoses() {

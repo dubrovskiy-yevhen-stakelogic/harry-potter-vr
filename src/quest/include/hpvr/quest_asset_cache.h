@@ -1,6 +1,7 @@
 #pragma once
 #include "hpvr/hp1_package_graph.h"
 #include "hpvr/quest_maps.h"
+#include "hpvr/quest_cook_compression.h" // compact cook payload
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -34,7 +35,9 @@
 
 namespace hpvr::quest::cache {
 inline constexpr std::uint32_t kSchema=1,kCookRevision=45;
-inline constexpr std::uint32_t CookRevision(std::uint32_t map){return map==4?78:map==3?70:map==2?65:kCookRevision;}
+// Bump a map's number whenever its cooked output changes: caches with another number are rejected
+// and the installer cooks the map again. Maps without a number of their own use kCookRevision.
+inline constexpr std::uint32_t CookRevision(std::uint32_t map){return map==29?4:map==28?53:map==27?51:map==26?7:map==25?55:map==24?54:map==23?53:map==22?55:map==21?57:map==20?9:map==19?5:map==18?55:map==17?56:map==16?50:map==15?9:map==14?11:map==13?55:map==12?59:map==11?54/*HagridHutRock + Light logs, blocking ones solid*/:map==10?54:map==9?9:map==8?9:map==7?59/*foliage 58, sealed chests 59*/:map==6?57:map==5?98:map==4?82:map==3?74:map==2?68:map==1?51:map==0?49:kCookRevision;}
 inline constexpr std::uint64_t kMaximumPayload=1024ULL*1024ULL*1024ULL;
 inline constexpr std::uint32_t kMaximumString=1024U*1024U;
 inline constexpr std::size_t kHeaderSize=48;

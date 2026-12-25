@@ -161,6 +161,8 @@ int main(int argc, char** argv) {
                       << " frames=" << sequence.frame_count
                       << " rate=" << sequence.rate
                       << " notifies=" << sequence.notify_count;
+            for (const auto& [time, function] : sequence.notifies)
+                std::cout << " notify=" << function << '@' << time;
             if (index < result.moves.size()) {
                 const auto& move = result.moves[index];
                 std::cout << " track_time=" << move.track_time

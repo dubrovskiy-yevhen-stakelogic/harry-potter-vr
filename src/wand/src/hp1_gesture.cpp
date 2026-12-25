@@ -1,4 +1,6 @@
 #include "hpvr/hp1_gesture.h"
+#include "hp1_fire_texture.h"
+#include "hp1_fire_wheel.h"
 
 #include <algorithm>
 #include <bit>
@@ -299,7 +301,7 @@ struct ExportEntry {
 class Package {
 public:
     explicit Package(const std::filesystem::path& path)
-        : bytes_storage_(read_package_file(path)), bytes_(*bytes_storage_) {
+        : bytes_storage_(read_package_file(path)), bytes_(*bytes_storage_), package_name_(path.stem().string()) {
         parse();
     }
 
@@ -338,9 +340,13 @@ public:
         std::int32_t reference,
         std::string_view package_name,
         std::string_view object_name) const {
-        if (reference >= 0) {
-            return false;
+        if(reference>0){
+            const auto index=static_cast<std::size_t>(reference-1);
+            const auto& entry=export_at(index);
+            return entry.class_reference==0&&reference_path(reference).size()==1&&
+                ascii_equal_fold(package_name_,package_name)&&ascii_equal_fold(export_name(index),object_name);
         }
+        if(reference==0)return false;
         const auto index = static_cast<std::size_t>(
             -static_cast<std::int64_t>(reference) - 1);
         if (index >= imports_.size()) {
@@ -637,6 +643,7 @@ private:
 
     std::shared_ptr<const std::vector<std::uint8_t>> bytes_storage_;
     std::span<const std::uint8_t> bytes_;
+    std::string package_name_;
     std::uint16_t version_{};
     std::uint16_t licensee_version_{};
     std::vector<std::string> names_;
@@ -787,6 +794,36 @@ struct PropertyTag {
            !std::isfinite(route.pause_seconds) || route.pause_seconds<0 || route.behavior>4)
             fail(Hp1ProfileStatus::invalid_profile,"Invalid stationData route");
         property.station_route=std::move(route);
+    } else if (tag.kind == PropertyKind::structure && tag.structure_name.has_value() &&
+               ascii_equal_fold(*tag.structure_name, "Emote")) {
+        // Decode leniently. A layout this reader does not
+        // know keeps only the raw bytes instead of rejecting the whole map.
+        try {
+            Cursor value(tag.value);
+            const auto count = value.read_compact_index();
+            if (count > 0 && static_cast<std::size_t>(count) <= value.remaining()) {
+                const auto bytes = value.take(static_cast<std::size_t>(count));
+                if (bytes.back() == 0) {
+                    Hp1EmoteEntry entry;
+                    entry.start_anim = package.name(value.read_compact_index());
+                    entry.loop_anim = package.name(value.read_compact_index());
+                    entry.stop_anim = package.name(value.read_compact_index());
+                    if (value.remaining() == 0) {
+                        for (auto* anim : {&entry.start_anim, &entry.loop_anim, &entry.stop_anim}) {
+                            if (ascii_equal_fold(*anim, "None")) anim->clear();
+                        }
+                        property.text_value.assign(
+                            reinterpret_cast<const char*>(bytes.data()), bytes.size() - 1U);
+                        property.text_value_serialized = true;
+                        property.emote = std::move(entry);
+                    }
+                }
+            }
+        } catch (const std::exception&) {
+            property.emote.reset();
+            property.text_value.clear();
+            property.text_value_serialized = false;
+        }
     } else if (tag.kind == PropertyKind::structure &&
                  tag.structure_name.has_value() &&
                (ascii_equal_fold(*tag.structure_name, "CutCast") ||
@@ -2314,6 +2351,11 @@ Hp1ActorVisualCensus inspect_hp1_actor_visuals(
                     actor.light_radius =
                         property_byte(*tag, "Actor LightRadius");
                     actor.light_radius_serialized = true;
+                } else if (ascii_equal_fold(tag->name,
+                                            "LightRadiusInner")) {
+                    actor.light_radius_inner =
+                        property_byte(*tag, "Actor LightRadiusInner");
+                    actor.light_radius_inner_serialized = true;
                 } else if (ascii_equal_fold(tag->name, "LightType")) {
                     actor.light_type =
                         property_byte(*tag, "Actor LightType");
@@ -2539,9 +2581,12 @@ static Hp1P8Texture load_hp1_p8_texture_impl(
     Hp1P8Texture result;
     try {
         const Package package(texture_package);
-        if (package.version() < 62) {
+        // v61 packages (Textures/GenFX.utx, the Dot_C
+        // particle sprite) store mip lazy arrays without the skip offset.
+        const bool lazy_skip_offsets = package.version() >= 62;
+        if (package.version() < 61) {
             fail(Hp1ProfileStatus::unsupported_package,
-                 "Gate B9 P8 decoding requires the v62+ lazy-array layout");
+                 "Gate B9 P8 decoding requires the v61+ texture layout");
         }
         if (texture_reference <= 0) {
             fail(Hp1ProfileStatus::invalid_profile,
@@ -2564,6 +2609,7 @@ static Hp1P8Texture load_hp1_p8_texture_impl(
         skip_object_stack(cursor, texture.object_flags);
         bool properties_terminated = false;
         bool has_compressed_mips = false;
+        bool masked_property = false;  // Texture.bMasked
         std::int32_t source_texture_reference = 0;
         while (cursor.remaining() != 0) {
             const auto tag = read_property_tag(package, cursor);
@@ -2610,6 +2656,15 @@ static Hp1P8Texture load_hp1_p8_texture_impl(
                 Cursor value(tag->value);
                 result.polygon_flags=value.read_u32();
                 palette_zero_transparent=palette_zero_transparent||(result.polygon_flags&2U)!=0;
+            } else if (ascii_equal_fold(tag->name, "bMasked")) {
+                // UTexture::PostEditChange turns bMasked into PF_Masked (palette zero is
+                // transparent). HP_Quidditch tree billboards carry bMasked, not PolyFlags.
+                if (tag->kind != PropertyKind::boolean || !tag->boolean_value.has_value() ||
+                    tag->array_index.has_value()) {
+                    fail(Hp1ProfileStatus::invalid_profile,
+                         "Texture bMasked is not one boolean property");
+                }
+                masked_property = *tag->boolean_value;
             } else if (ascii_equal_fold(tag->name, "bHasComp")) {
                 if (tag->kind != PropertyKind::boolean ||
                     !tag->boolean_value.has_value()) {
@@ -2622,6 +2677,10 @@ static Hp1P8Texture load_hp1_p8_texture_impl(
         if (!properties_terminated) {
             fail(Hp1ProfileStatus::invalid_profile,
                  "Texture properties have no terminator");
+        }
+        if (masked_property) {  // after PolyFlags, which assigns the whole word
+            result.polygon_flags |= 2U;
+            palette_zero_transparent = true;
         }
         if (wet_texture) {
             if (source_depth >= 8 || source_texture_reference <= 0)
@@ -2658,7 +2717,7 @@ static Hp1P8Texture load_hp1_p8_texture_impl(
             parsed.reserve(mip_count);
             for (std::size_t mip_index = 0; mip_index < mip_count;
                  ++mip_index) {
-                const auto skip_offset = mip_cursor.read_i32();
+                const auto skip_offset = lazy_skip_offsets ? mip_cursor.read_i32() : 0;
                 const auto byte_count = checked_count(
                     mip_cursor.read_compact_index(),
                     kMaximumTexturePixels,
@@ -2666,9 +2725,9 @@ static Hp1P8Texture load_hp1_p8_texture_impl(
                 const auto indices = mip_cursor.take(byte_count);
                 const auto absolute_after_data =
                     texture.serial_offset + mip_cursor.position();
-                if (skip_offset <= 0 ||
+                if (lazy_skip_offsets && (skip_offset <= 0 ||
                     static_cast<std::size_t>(skip_offset) !=
-                        absolute_after_data) {
+                        absolute_after_data)) {
                     fail(Hp1ProfileStatus::invalid_profile,
                          "Texture mip lazy-array skip offset disagrees");
                 }
@@ -2795,6 +2854,118 @@ static Hp1P8Texture load_hp1_p8_texture_impl(
         result.error = error.what();
     }
     return result;
+}
+
+// Fire.FireTexture: palette, RenderHeat, bRising, an empty mip and the spark list.
+// One reader for both ways to draw it; `grow` turns the sparks into palette-index images.
+namespace {
+struct FireTiming { float maximum_rate{}; std::int32_t spark_limit{1024}; };
+template <class Grow>
+Hp1FireTexture ReadFireTexture(const std::filesystem::path& texture_package, std::int32_t texture_reference, Grow&& grow) {
+    Hp1FireTexture result;
+    try {
+        const Package package(texture_package);
+        if (package.version() < 61)
+            fail(Hp1ProfileStatus::unsupported_package, "FireTexture decoding requires the v61+ texture layout");
+        if (texture_reference <= 0)
+            fail(Hp1ProfileStatus::invalid_profile, "FireTexture request is not a local export");
+        const auto index = static_cast<std::size_t>(texture_reference - 1);
+        const auto& texture = package.export_at(index);
+        if (!package.reference_is_class(texture.class_reference, "Fire", "FireTexture"))
+            fail(Hp1ProfileStatus::invalid_profile, "selected export is not a Fire.FireTexture");
+        Cursor cursor(package.export_bytes(index));
+        skip_object_stack(cursor, texture.object_flags);
+        detail::FireSource source;
+        FireTiming timing;
+        std::int32_t palette_reference = 0;
+        bool terminated = false, masked = false;
+        while (cursor.remaining() != 0) {
+            const auto tag = read_property_tag(package, cursor);
+            if (!tag.has_value()) { terminated = true; break; }
+            if (ascii_equal_fold(tag->name, "Palette") && tag->kind == PropertyKind::object) {
+                Cursor value(tag->value);
+                palette_reference = value.read_compact_index();
+                package.require_valid_reference(palette_reference);
+            } else if (ascii_equal_fold(tag->name, "PolyFlags") && tag->value.size() == 4) {
+                Cursor value(tag->value);
+                result.polygon_flags = value.read_u32();
+            } else if (ascii_equal_fold(tag->name, "bMasked") && tag->boolean_value.has_value()) {
+                masked = *tag->boolean_value;
+            } else if (ascii_equal_fold(tag->name, "RenderHeat") && tag->value.size() == 1) {
+                source.render_heat = tag->value[0];
+            } else if (ascii_equal_fold(tag->name, "bRising") && tag->boolean_value.has_value()) {
+                source.rising = *tag->boolean_value;
+            } else if (ascii_equal_fold(tag->name, "MaxFrameRate") && tag->value.size() == 4) {
+                Cursor value(tag->value);
+                timing.maximum_rate = value.read_f32();
+            } else if (ascii_equal_fold(tag->name, "SparksLimit") && tag->value.size() == 4) {
+                Cursor value(tag->value);
+                timing.spark_limit = value.read_i32();
+            }
+        }
+        if (!terminated || palette_reference <= 0)
+            fail(Hp1ProfileStatus::invalid_profile, "FireTexture has no local palette");
+        const auto mip_count = checked_count(cursor.read_compact_index(), kMaximumTextureMips, "FireTexture Mips");
+        for (std::size_t mip = 0; mip < mip_count; ++mip) {
+            if (package.version() >= 62) (void)cursor.read_i32();
+            (void)cursor.take(checked_count(cursor.read_compact_index(), kMaximumTexturePixels, "FireTexture mip bytes"));
+            const auto width = cursor.read_i32(), height = cursor.read_i32();
+            (void)cursor.read_u8(); (void)cursor.read_u8();
+            if (width < 2 || height < 2 || width > 256 || height > 256 || (width & (width - 1)) || (height & (height - 1)))
+                fail(Hp1ProfileStatus::invalid_profile, "FireTexture dimensions are invalid");
+            if (mip == 0) { source.width = static_cast<std::uint32_t>(width); source.height = static_cast<std::uint32_t>(height); }
+        }
+        const auto sparks = checked_count(cursor.read_compact_index(), 65536, "FireTexture Sparks");
+        source.sparks.resize(sparks);
+        for (auto& spark : source.sparks)
+            for (auto* field : {&spark.type, &spark.heat, &spark.x, &spark.y, &spark.a, &spark.b, &spark.c, &spark.d})
+                *field = cursor.read_u8();
+        if (cursor.remaining() != 0 || source.width == 0)
+            fail(Hp1ProfileStatus::invalid_profile, "FireTexture payload has trailing bytes or no mip");
+        const auto palette_index = static_cast<std::size_t>(palette_reference - 1);
+        const auto& palette = package.export_at(palette_index);
+        if (!package.reference_is_class(palette.class_reference, "Engine", "Palette"))
+            fail(Hp1ProfileStatus::invalid_profile, "FireTexture Palette reference is not a direct Engine.Palette");
+        Cursor colors(package.export_bytes(palette_index));
+        skip_object_stack(colors, palette.object_flags);
+        skip_properties(package, colors, "Palette");
+        if (checked_count(colors.read_compact_index(), kPaletteEntryCount, "Palette Colors") != kPaletteEntryCount)
+            fail(Hp1ProfileStatus::invalid_profile, "FireTexture palette does not contain exactly 256 colors");
+        std::array<std::array<std::uint8_t, 4>, kPaletteEntryCount> rgba{};
+        for (auto& color : rgba) { for (auto& channel : color) channel = colors.read_u8(); color[3] = 255; }
+        masked = masked || (result.polygon_flags & 2U) != 0;
+        if (masked) { result.polygon_flags |= 2U; rgba[0] = {}; }
+        const std::vector<std::vector<std::uint8_t>> frames = grow(source, timing, result);
+        if (frames.empty()) fail(Hp1ProfileStatus::invalid_profile, "FireTexture simulation failed");
+        result.rgba8.reserve(std::size_t(source.width) * source.height * 4U * frames.size());
+        for (const auto& frame : frames)
+            for (const auto value : frame) result.rgba8.insert(result.rgba8.end(), rgba[value].begin(), rgba[value].end());
+        result.object_name = package.export_name(index);
+        result.width = source.width; result.height = source.height; result.frame_count = static_cast<std::uint32_t>(frames.size());
+        result.spark_count = sparks;
+        result.status = Hp1ProfileStatus::ok;
+    } catch (const ProfileException& error) {
+        result = {}; result.status = error.status(); result.error = error.what();
+    } catch (const std::exception& error) {
+        result = {}; result.error = error.what();
+    }
+    return result;
+}
+}  // namespace
+
+Hp1FireTexture load_hp1_fire_texture(const std::filesystem::path& texture_package,
+                                     std::int32_t texture_reference, std::uint32_t frame_count) {
+    return ReadFireTexture(texture_package, texture_reference, [&](const detail::FireSource& source, const FireTiming&, Hp1FireTexture&) {
+        return frame_count == 0 || frame_count > 64 ? std::vector<std::vector<std::uint8_t>>{}
+                                                    : detail::SimulateFire(source, frame_count, 3, 240);
+    });
+}
+
+Hp1FireTexture load_hp1_fire_wheel(const std::filesystem::path& texture_package, std::int32_t texture_reference) {
+    return ReadFireTexture(texture_package, texture_reference, [](const detail::FireSource& source, const FireTiming& timing, Hp1FireTexture& result) {
+        result.frame_rate = detail::WheelFrameRate(timing.maximum_rate);
+        return detail::SimulateWheelLoop(source, static_cast<std::size_t>(std::max(timing.spark_limit, 0)));
+    });
 }
 
 Hp1P8Texture load_hp1_p8_texture(
@@ -3953,8 +4124,8 @@ Hp1Animation load_hp1_animation(
                     fail(Hp1ProfileStatus::invalid_profile,
                          "Animation notification time is outside 0..1");
                 }
-                static_cast<void>(
-                    package.name(cursor.read_compact_index()));
+                sequence.notifies.emplace_back(
+                    time, std::string(package.name(cursor.read_compact_index())));
             }
             sequence.rate = read_finite_geometry_float(
                 cursor, "Animation sequence rate");
@@ -4195,7 +4366,8 @@ Hp1SkeletalPose sample_hp1_skeletal_animation(
     const Hp1SkeletalSkin& skin,
     const Hp1Animation& animation,
     std::size_t sequence_index,
-    float elapsed_seconds, bool looping, bool stabilize_root_height) {
+    float elapsed_seconds, bool looping, bool stabilize_root_height,
+    std::span<const Hp1AnimationChannel> channels) {
     Hp1SkeletalPose result;
     try {
         if (skin.status != Hp1ProfileStatus::ok ||
@@ -4212,28 +4384,70 @@ Hp1SkeletalPose sample_hp1_skeletal_animation(
             fail(Hp1ProfileStatus::invalid_profile,
                  "Animation sequence index is out of range");
         }
-        if (skin.bones.size() != animation.bones.size()) {
-            fail(Hp1ProfileStatus::invalid_profile,
-                 "Animation skeleton bone count disagrees with mesh");
-        }
-        for (std::size_t bone = 0; bone < skin.bones.size(); ++bone) {
-            if (!ascii_equal_fold(
-                    skin.bones[bone].name, animation.bones[bone].name)) {
+        // Mesh bone -> Animation.RefBones index. Matching skeletons map one to
+        // one. A mesh with extra bones the Animation never names
+        // (HarryPotter.sknevilleclassMesh: Line02, 78 vs 77 bones) maps the
+        // others by name; the extra bones keep their reference pose.
+        std::vector<std::int32_t> animation_bone(skin.bones.size(), -1);
+        bool same_skeleton = skin.bones.size() == animation.bones.size();
+        for (std::size_t bone = 0; same_skeleton && bone < skin.bones.size(); ++bone)
+            same_skeleton = ascii_equal_fold(skin.bones[bone].name, animation.bones[bone].name);
+        if (same_skeleton) {
+            for (std::size_t bone = 0; bone < skin.bones.size(); ++bone) animation_bone[bone] = static_cast<std::int32_t>(bone);
+        } else {
+            if (skin.bones.size() < animation.bones.size()) {
                 fail(Hp1ProfileStatus::invalid_profile,
-                     "Animation skeleton identity disagrees with mesh at "
-                     "bone=" + std::to_string(bone) +
-                     " mesh_name=" + skin.bones[bone].name +
-                     " animation_name=" + animation.bones[bone].name);
+                     "Animation skeleton bone count disagrees with mesh");
+            }
+            for (std::size_t a = 0; a < animation.bones.size(); ++a) {
+                std::int32_t found = -1;
+                for (std::size_t bone = 0; bone < skin.bones.size(); ++bone)
+                    if (ascii_equal_fold(skin.bones[bone].name, animation.bones[a].name)) {
+                        if (found >= 0 || animation_bone[bone] >= 0) found = -2;
+                        else if (found == -1) found = static_cast<std::int32_t>(bone);
+                    }
+                if (found < 0) {
+                    fail(Hp1ProfileStatus::invalid_profile,
+                         "Animation skeleton identity disagrees with mesh at "
+                         "animation_bone=" + std::to_string(a) +
+                         " animation_name=" + animation.bones[a].name);
+                }
+                animation_bone[static_cast<std::size_t>(found)] = static_cast<std::int32_t>(a);
             }
         }
-        const auto& move = animation.moves[sequence_index];
-        if (move.track_time <= 0.0F ||
-            move.bone_indices.size() != skin.bones.size()) {
-            fail(Hp1ProfileStatus::invalid_profile,
-                 "Animation move has an invalid track map");
+        const auto checked_move = [&](std::size_t index, float elapsed) -> const Hp1AnimationMove& {
+            if (!std::isfinite(elapsed) || elapsed < 0.0F || index >= animation.moves.size() ||
+                animation.moves[index].track_time <= 0.0F ||
+                animation.moves[index].bone_indices.size() != animation.bones.size()) {
+                fail(Hp1ProfileStatus::invalid_profile,
+                     "Animation move has an invalid track map");
+            }
+            return animation.moves[index];
+        };
+        const auto wrap = [](const Hp1AnimationMove& m, float elapsed, bool loop) {
+            return loop ? std::fmod(elapsed, m.track_time) : std::min(elapsed, m.track_time);
+        };
+        const auto& body_move = checked_move(sequence_index, elapsed_seconds);
+        for (const auto& channel : channels) {
+            (void)checked_move(channel.sequence_index, channel.elapsed_seconds);
+            if (channel.root_bone >= skin.bones.size())
+                fail(Hp1ProfileStatus::invalid_profile, "Animation channel root bone is out of range");
         }
-        const float sample_time = looping?std::fmod(elapsed_seconds, move.track_time):
-            std::min(elapsed_seconds,move.track_time);
+        // Channel of a bone, or nullptr for the body.
+        const auto channel_of = [&](std::size_t bone) -> const Hp1AnimationChannel* {
+            const Hp1AnimationChannel* found = nullptr;
+            for (const auto& channel : channels) {
+                auto ancestor = bone;
+                for (std::size_t depth = 0; depth <= skin.bones.size(); ++depth) {
+                    if (ancestor == channel.root_bone) { found = &channel; break; }
+                    const auto parent = skin.bones[ancestor].parent_index;
+                    if (parent < 0 || static_cast<std::size_t>(parent) >= skin.bones.size() ||
+                        static_cast<std::size_t>(parent) == ancestor) break;
+                    ancestor = static_cast<std::size_t>(parent);
+                }
+            }
+            return found;
+        };
 
         struct BoneTransform {
             Hp1Quaternion orientation;
@@ -4243,7 +4457,15 @@ Hp1SkeletalPose sample_hp1_skeletal_animation(
         for (std::size_t bone = 0; bone < skin.bones.size(); ++bone) {
             Hp1Quaternion orientation = skin.bones[bone].orientation;
             Hp1BspVector position = skin.bones[bone].position;
-            const auto track_index = move.bone_indices[bone];
+            const auto track_in = [&](const Hp1AnimationMove& m) {
+                return animation_bone[bone] >= 0 ? m.bone_indices[static_cast<std::size_t>(animation_bone[bone])] : -1;
+            };
+            const auto* channel = channels.empty() ? nullptr : channel_of(bone);
+            if (channel && track_in(animation.moves[channel->sequence_index]) < 0) channel = nullptr;
+            const auto& move = channel ? animation.moves[channel->sequence_index] : body_move;
+            const bool loop = channel ? channel->looping : looping;
+            const float sample_time = wrap(move, channel ? channel->elapsed_seconds : elapsed_seconds, loop);
+            const auto track_index = track_in(move);
             if (track_index >= 0) {
                 if (static_cast<std::size_t>(track_index) >=
                     move.tracks.size()) {
@@ -4258,7 +4480,7 @@ Hp1SkeletalPose sample_hp1_skeletal_animation(
                              "Orientation keys do not share track times");
                     }
                     const auto interval = animation_key_interval(
-                        animation, track, sample_time, move.track_time, looping);
+                        animation, track, sample_time, move.track_time, loop);
                     const auto first =
                         decode_hp1_animation_orientation_key(
                             animation.compressed_orientation_keys[
@@ -4281,7 +4503,7 @@ Hp1SkeletalPose sample_hp1_skeletal_animation(
                              "Dynamic position keys do not share track times");
                     }
                     const auto interval = animation_key_interval(
-                        animation, track, sample_time, move.track_time, looping);
+                        animation, track, sample_time, move.track_time, loop);
                     const auto first = decode_hp1_animation_position_key(
                         animation.compressed_position_keys[
                             track.position_offset + interval.first],
@@ -4354,6 +4576,8 @@ Hp1SkeletalPose sample_hp1_skeletal_animation(
         for (std::size_t bone = 0; bone < skin.bones.size(); ++bone) {
             resolve_transform(resolve_transform, bone);
         }
+        result.bone_positions.reserve(transforms.size());
+        for (const auto& transform : transforms) result.bone_positions.push_back(transform.position);
 
         result.points.resize(skin.points.size());
         for (std::size_t bone = 0;
@@ -4389,7 +4613,7 @@ Hp1SkeletalPose sample_hp1_skeletal_animation(
         }
         result.status = Hp1ProfileStatus::ok;
         result.sequence_index = sequence_index;
-        result.sample_time_seconds = sample_time;
+        result.sample_time_seconds = wrap(body_move, elapsed_seconds, looping);
     } catch (const ProfileException& error) {
         result = {};
         result.status = error.status();

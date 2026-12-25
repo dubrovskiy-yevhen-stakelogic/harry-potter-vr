@@ -32,6 +32,40 @@ struct FlightMotion {
 
 inline void ResetFlight(FlightMotion& motion) { motion = {}; }
 
+// BroomHarry.HitWall/UpdateRotation: a broom that touches a wall and is not steered
+// turns to fly along it, about 6 degrees off it, and keeps the same turning sense for a second so
+// that a corner does not hold it. A steep surface turns it less, a floor (|n.y| >= .985) not at all.
+// The port never turns the player's view, so the flight direction is turned instead.
+struct WallSteer {
+    float hold = 0;      // seconds left of the current turning sense
+    bool right = false;
+};
+[[nodiscard]] inline Point SteerAlongWall(Point velocity, const Point& normal, WallSteer& steer,
+                                          bool steered, float top_speed, float normal_speed, float seconds) {
+    const float into = std::min(0.0F, velocity[0] * normal[0] + velocity[1] * normal[1] + velocity[2] * normal[2]);
+    const Point flight = velocity;
+    for (unsigned axis = 0; axis < 3; ++axis) velocity[axis] -= into * normal[axis];
+    const float flat = std::hypot(normal[0], normal[2]);
+    if (steered || std::abs(normal[1]) >= .985F || flat < .01F) {
+        if (steered) steer = {};
+        return velocity;
+    }
+    const float nx = normal[0] / flat, nz = normal[2] / flat;
+    // The glide leaves the wall for a few frames between two contacts; they count as turning too.
+    const float turning = std::max(0.0F, seconds) + (steer.hold > 0 ? std::min(.1F, 1 - steer.hold) : 0.0F);
+    if (steer.hold <= 0) steer.right = flight[2] * nx - flight[0] * nz >= 0;
+    steer.hold = 1;
+    const float side = steer.right ? .995F : -.995F;
+    const float dx = -nz * side + nx * .0957F, dz = nx * side + nz * .0957F;
+    const float along = std::max(0.0F, velocity[0] * dx + velocity[2] * dz);
+    // 20000 units/s of yaw reach the wall's direction in about 0.7 s.
+    const float gain = 2.2F * normal_speed * turning * (1 - std::abs(normal[1]) / .985F);
+    const float speed = std::max(along, std::min(top_speed, along + gain));
+    velocity[0] = dx * speed;
+    velocity[2] = dz * speed;
+    return velocity;
+}
+
 namespace detail {
 inline bool Finite(const Point& point) {
     return std::isfinite(point[0]) && std::isfinite(point[1]) && std::isfinite(point[2]);

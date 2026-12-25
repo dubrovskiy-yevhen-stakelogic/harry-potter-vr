@@ -658,8 +658,17 @@ extern "C" uint32_t hpvr_hp1_load_skeletal_mesh_utf8(
                                   "SkeletalMesh material texture slot is invalid");
                 return output_report->status;
             }
-            const auto texture_reference = census.texture_references[
+            auto texture_reference = census.texture_references[
                 static_cast<std::size_t>(texture_slot)];
+            // A material whose Textures[] slot is None (HProps
+            // GreenhouseHPlant1/GryfCoatRack, HarryPotter hermioneclass)
+            // draws the mesh's first local texture; no placement or class
+            // default sets Skin/MultiSkins for them. Imports stay rejected.
+            if (texture_reference == 0) {
+                for (const auto candidate : census.texture_references) {
+                    if (candidate > 0) { texture_reference = candidate; break; }
+                }
+            }
             if (texture_reference <= 0) {
                 set_profile_error(*output_report,
                                   HPVR_HP1_PROFILE_INVALID_PROFILE,

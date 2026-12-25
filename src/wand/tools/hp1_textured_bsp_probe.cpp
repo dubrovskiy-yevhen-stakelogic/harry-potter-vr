@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
     if (argc != 5 && argc != 6 && argc != 7) {
         std::cerr << "usage: hpvr_hp1_textured_bsp_probe "
                      "<data-root> <map-package> <meters-per-unit> "
-                     "<max-triangles> [brush-reference [authored-polys]]\n";
+                     "<max-triangles> [brush-reference [authored-polys|vertices]]\n";
         return EXIT_FAILURE;
     }
     try {
@@ -45,6 +45,18 @@ int main(int argc, char** argv) {
                       << static_cast<int>(scene.status)
                       << " error=" << scene.error << '\n';
             return EXIT_FAILURE;
+        }
+        // 6th argument "vertices": print every triangle (metres, the scene frame) with its layer and PolyFlags.
+        if (argc == 7 && std::string(argv[6]) == "vertices") {
+            for (std::size_t i = 0; i + 2 < scene.vertices.size(); i += 3) {
+                std::cout << "triangle=" << i / 3 << " layer=" << scene.texture_layer_names[scene.vertices[i].texture_layer]
+                          << " flags=" << scene.vertices[i].polygon_flags;
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto& p = scene.vertices[i + k].position_m;
+                    std::cout << " v" << k << '=' << p.x << ',' << p.y << ',' << p.z;
+                }
+                std::cout << '\n';
+            }
         }
         std::uint8_t lightmap_min = 255;
         for(std::size_t layer=1;layer<scene.texture_layer_names.size();++layer){

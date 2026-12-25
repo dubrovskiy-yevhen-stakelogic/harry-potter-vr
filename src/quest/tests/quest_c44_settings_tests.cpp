@@ -72,7 +72,7 @@ int main(){try{
               !migrated.first_person_cutscenes&&migrated.refresh_rate==120,"VR4 unrelated choices preserved");
         Check(WriteVrSettings(root,migrated)&&migrated.generation==13,"migrated settings write new generation");
         std::ifstream saved(root/"vr-settings.1");std::string magic;saved>>magic;
-        Check(magic=="HPVR_VR8","migrated save upgrades to VR8");
+        Check(magic=="HPVR_VR9","migrated save upgrades to VR9");
         Check(ReadVrSettings(root).casting_mode==migrated.casting_mode,"migration survives second read");
     }
     for(int version=1;version<=3;++version){
@@ -262,7 +262,7 @@ int main(){try{
         Check(quad.x+quad.w<600&&quad.y==VrMenuRowY(kVrTurnSpeedRow)&&quad.y+quad.h<VrMenuRowY(kVrTurnSpeedRow+1),
               "every turn speed overlay fits without overlap");
     front.selection=0;front.Input(0,false,false);front.Input(1,false,false);
-    Check(kVrMenuRowCount==14&&front.selection==13,"selection wraps through all fourteen rows");
+    Check(kVrMenuRowCount==15&&front.selection==14,"selection wraps through all fifteen rows");
     Press(front);Check(front.screen==FrontScreen::Game,"return row closes VR menu");
     const auto settings_generation=ReadVrSettings(front.saves.parent_path()).generation;
     front.page=11;front.progress.page=11;
@@ -284,13 +284,15 @@ int main(){try{
                   TextAt(front,235)=="DRAWTHEFLIPENDOGESTURE,THENRELEASE.","gesture hold-lock-draw-release sequence");
             Check(TextAt(front,347)=="INLESSONS,FOLLOWTHESHOWNPATTERN.","lesson precision distinguished from gameplay");
         }
-        if(page==3)Check(TextAt(front,263)=="KEEPHOLDINGTOCASTAGAINBYVOICE."&&
-                         TextAt(front,319)=="EXPERIMENTAL-ONLYTESTEDBYTHEAUTHOR.","voice repeat and experimental warning");
+        if(page==3)Check(TextAt(front,235)=="SAYITSSPELL:FLIPENDO,ALOHOMORA,"&&
+                         TextAt(front,263)=="WINGARDIUMLEVIOSA,INCENDIOORLUMOS."&&
+                         TextAt(front,291)=="KEEPHOLDINGANDPAUSETOCASTAGAIN."&&
+                         TextAt(front,319)=="EXPERIMENTAL-ONLYTESTEDBYTHEAUTHOR.","voice page names every spell, the repeat and the experimental warning");
         if(page==4)Check(TextAt(front,207)=="RIGHTSTICKUP/DOWN-ASCEND/DESCEND."&&
                          TextAt(front,235)=="RELEASETHELEFTSTICKTOBRAKE.","broom controls explain height and braking");
         if(page==5)Check(TextAt(front,207)=="LOCKSUSEALOHOMORA;BLOCKSUSEWINGARDIUM."&&
                          TextAt(front,291)=="AFTERLIFTINGABLOCK,HOLDRIGHTTRIGGER."&&
-                         TextAt(front,347)=="RELEASETODROP.VOICECASTISFLIPENDOONLY.","charms help explains spell selection, holding and voice limitation");
+                         TextAt(front,347)=="RELEASETODROP.VOICECASTKNOWSCHARMSTOO.","charms help explains spell selection, holding and voice casting");
         Press(front);
     }
     Check(front.controls_page==0,"controls next wraps to basics");
@@ -308,38 +310,20 @@ int main(){try{
     front.Input(0,false,false);front.Input(-1,false,false);
     front.ToggleVrMenu();
     Check(front.screen==FrontScreen::Story&&front.page==7,"controls cannot advance underlying story page");
-    front.ShowDemoNotice(false);front.ToggleVrMenu();front.selection=kVrControlsRow;Press(front);
+    front.ShowNotice(false);front.ToggleVrMenu();front.selection=kVrControlsRow;Press(front);
     Check(front.WorldVisible()&&front.PausesWorld(),"controls opened over welcome retains notice pause");
     front.ToggleVrMenu();
     Check(front.screen==FrontScreen::Welcome,"controls closes back to welcome without dismissing it");
-    Check(TextAt(front,78)=="0.1.3ALPHA-WELCOME"&&TextAt(front,122)=="VERYEARLYALPHA-EXPECTBUGS."&&
-          TextAt(front,194)=="ITHASONLYBEENTESTEDBYTHEAUTHOR.","welcome states alpha status and author-only voice testing");
-    for(unsigned map:{0U,1U,2U,3U})for(auto screen:{FrontScreen::Welcome,FrontScreen::DemoEnd})for(unsigned row:{0U,1U}){
+    Check(TextAt(front,78)=="VERSION0.9.0-WELCOME"&&TextAt(front,122)=="THEWHOLESTORYISHERE:ALL30LEVELS."&&
+          TextAt(front,194)=="ITHASONLYBEENTESTEDBYTHEAUTHOR.","welcome states the version and author-only voice testing");
+    for(unsigned map:{0U,1U,2U,3U})for(auto screen:{FrontScreen::Welcome,FrontScreen::ReleaseEnd})for(unsigned row:{0U,1U}){
         front.assets.map_id=map;front.screen=screen;front.selection=row;
         for(const auto& quad:front.Quads())Check(quad.x>=0&&quad.y>=0&&quad.x+quad.w<=640&&quad.y+quad.h<=480,
                                               "notice text and both actions fit on both maps");
     }
-    front.assets.map_id=2;front.screen=FrontScreen::DemoEnd;
+    front.assets.map_id=2;front.screen=FrontScreen::ReleaseEnd;
     Check(TextAt(front,78)=="BROOMSTICKTRAININGCOMPLETE","flying completion is not labeled as Flipendo");
-    const auto labels=front.BroomLabelQuads();
-    Check(!labels.empty()&&labels.size()<150,"broom labels remain a bounded static batch");
-    const auto overlaps=[](const FrontQuad& a,const FrontQuad& b){
-        return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;
-    };
-    for(unsigned field=0;field<3;++field){
-        const unsigned maximum=field==0?82:field==1?180:5;
-        for(unsigned value=0;value<=maximum;++value){
-            const auto number=front.BroomNumberQuads(value,field);
-            Check(!number.empty()&&number.size()<=6,"each broom counter is independently bounded to three digits");
-            for(const auto& quad:number){
-                Check(quad.x>=0&&quad.y>=375&&quad.x+quad.w<=640&&quad.y+quad.h<396,"broom number fits compact row");
-                for(const auto& label:labels)Check(!overlaps(quad,label),"broom digits cannot overlap fixed text");
-            }
-        }
-        const auto clamped=front.BroomNumberQuads(1000000,field),last=front.BroomNumberQuads(maximum,field);
-        Check(clamped.size()==last.size()&&clamped.front().u==last.front().u&&clamped.front().v==last.front().v,
-              "broom counter overflow clamps to the supported range");
-    }
-    Check(front.BroomNumberQuads(1,3).empty(),"unknown broom counter field rejected");
+    // The invented HOOPS/TIME/STAGE text row became BroomHud's HoopTimer and countdown bars
+    // (LevelHudBakes, quest_frontend_tests).
     std::cout<<"C44_SETTINGS_TESTS=PASS\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

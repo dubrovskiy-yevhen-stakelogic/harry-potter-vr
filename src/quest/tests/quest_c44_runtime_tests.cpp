@@ -244,9 +244,12 @@ void TestInterruptedMantleSceneWiring() {
     const auto legacy=scene.find("state.placement=state.frontend.progress;state.placement.player=state.climb.start;",failed);
     Check(resolver!=std::string::npos&&failed!=std::string::npos&&legacy!=std::string::npos,"mantle fallback located");
     const auto branch=scene.substr(failed,legacy-failed);
-    Check(branch.find("if(StepClimb(")<branch.find("if(IsWalkingSpellMap(state.map_id))")&&
-          branch.find("if(IsWalkingSpellMap(state.map_id)){BeginChallengeDeath(\"MANTLE_INTERRUPTED\");*output={};return true;}")!=std::string::npos,
-          "failed challenge mantle enters world recovery and returns before player-only placement");
+    // Retail Harry.Mount has no death path; a failed mantle on a walking map drops in place.
+    Check(branch.find("if(StepClimb(")<branch.find("IsWalkingSpellMap(state.map_id)")&&
+          branch.find("if(state.map_id==3||state.finale.active||IsWalkingSpellMap(state.map_id)){")!=std::string::npos&&
+          branch.find("state.climb={};state.jump={true,0,0,capsule_center};*output={};return true;")!=std::string::npos&&
+          branch.find("MANTLE_INTERRUPTED")==std::string::npos,
+          "failed challenge mantle drops in place and returns before player-only placement");
     const auto runtime=read(directory/"quest_challenge_runtime.inl");
     const auto death=runtime.find("void QuestScene::BeginChallengeDeath(");
     const auto advance=runtime.find("void QuestScene::AdvanceChallengeDeath(",death);

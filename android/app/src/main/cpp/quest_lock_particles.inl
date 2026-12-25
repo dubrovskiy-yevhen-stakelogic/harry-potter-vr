@@ -1,12 +1,12 @@
 bool LoadWingFeatherTexture(const std::filesystem::path& root,unsigned width,unsigned height,
-    std::vector<std::uint8_t>& pixels,unsigned& layers,unsigned& feather_layer){
+    std::vector<std::uint8_t>& pixels,unsigned& layers,unsigned& feather_layer,bool snail=false){
     if(!width||!height||layers>=kMaximumCombinedTextureLayers||pixels.size()!=std::size_t(width)*height*4*layers)return false;
     const auto package=root/"system/HPParticle.u";
     const auto table=wand::inspect_hp1_package_link_table(package);
     if(table.status!=wand::Hp1ProfileStatus::ok)return false;
-    const auto style=broom::lesson_detail::Class(package,table,"Wing_fly");
+    const auto style=broom::lesson_detail::Class(package,table,snail?"SnailTrailFX":"Wing_fly");
     const auto* texture=broom::lesson_detail::Property(style,"Textures");
-    if(!texture||texture->object_reference<=0||texture->object_path.empty()||texture->object_path.back()!="White_Feather")return false;
+    if(!texture||texture->object_reference<=0||texture->object_path.empty()||texture->object_path.back()!=(snail?"Dot_1":"White_Feather"))return false;
     const auto image=wand::load_hp1_p8_texture(package,texture->object_reference);
     if(image.status!=wand::Hp1ProfileStatus::ok||image.mips.empty())return false;
     const auto& mip=image.mips.front();

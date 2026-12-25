@@ -360,6 +360,19 @@ int main() {
     Expect(sprint.Tick(input,0.05F),"sprint step");
     Expect(Near(sprint.translation()[2],walk.translation()[2]*1.5F),"L3 sprint is 6 m/s, walk unchanged");
     TestCapsuleRecenter();
+    {   // a head tilted at the cut must not tilt the scene.
+        ViewPose tilted;tilted.position={1,2,3};
+        const float yaw=.9F,pitch=-.6F;  // yaw then pitch
+        tilted.orientation={std::cos(yaw/2)*std::sin(pitch/2),std::sin(yaw/2)*std::cos(pitch/2),
+            -std::sin(yaw/2)*std::sin(pitch/2),std::cos(yaw/2)*std::cos(pitch/2)};
+        const auto level=hpvr::quest::LevelHeadReference(tilted);
+        Expect(level.position==tilted.position&&Near(level.orientation[0],0)&&Near(level.orientation[2],0)&&
+               Near(level.orientation[1],std::sin(yaw/2))&&Near(level.orientation[3],std::cos(yaw/2)),"level reference keeps place and heading only");
+        ViewPose straight;ViewPose mapped_level;
+        Expect(MapCinematicEye(tilted,tilted,straight,level,&mapped_level),"level reference maps");
+        Expect(Near(mapped_level.orientation[0],std::sin(pitch/2))&&Near(mapped_level.orientation[1],0)&&Near(mapped_level.orientation[2],0),
+               "the player's own pitch stays a pitch");
+    }
     TestRecenterChord();
     TestSmoothTurning();
     TestEyeRelativeSkyProjection();

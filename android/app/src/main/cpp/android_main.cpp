@@ -1,5 +1,6 @@
 #include <android/log.h>
 #include <android_native_app_glue.h>
+#include <sys/system_properties.h>
 #include <jni.h>
 
 #include <vulkan/vulkan.h>
@@ -17,8 +18,9 @@
 #include <vector>
 
 #include "hpvr/hp1_gesture_c.h"
-#include "hpvr/quest_demo.h"
+#include "hpvr/quest_welcome.h"
 #include "hpvr/quest_lifecycle.h"
+#include "hpvr/quest_maps.h"
 #include "hpvr/wand_trajectory_c.h"
 #include "xr_vulkan_smoke.h"
 
@@ -55,7 +57,7 @@ bool CheckCommunityJni(JNIEnv* env,const char* operation,bool value_ok=true) {
 }
 
 // Called only after ConsumeCommunityRequest(), which represents an explicit
-// OPEN DISCORD button click. Showing either demo notice never opens a browser.
+// OPEN DISCORD button click. Showing either notice never opens a browser.
 bool OpenDemoCommunity(ANativeActivity* activity) {
     if (activity==nullptr || activity->vm==nullptr || activity->clazz==nullptr) {
         HPVR_LOGE("[hpvr.quest.community] status=FAILED operation=activity result=MISSING");
@@ -91,7 +93,7 @@ bool OpenDemoCommunity(ANativeActivity* activity) {
     if (!CheckCommunityJni(env,"uri_class",uri_class!=nullptr)) return false;
     jmethodID parse=env->GetStaticMethodID(uri_class,"parse","(Ljava/lang/String;)Landroid/net/Uri;");
     if (!CheckCommunityJni(env,"uri_parse",parse!=nullptr)) return false;
-    jstring url=env->NewStringUTF(hpvr::quest::kDemoCommunityUrl);
+    jstring url=env->NewStringUTF(hpvr::quest::kCommunityUrl);
     if (!CheckCommunityJni(env,"url",url!=nullptr)) return false;
     jobject uri=env->CallStaticObjectMethod(uri_class,parse,url);
     if (!CheckCommunityJni(env,"parse_url",uri!=nullptr)) return false;
@@ -135,6 +137,11 @@ bool ValidatePortableCore() {
 
     const std::filesystem::path data_root =
         std::filesystem::path(external_path) / "HP";
+    std::error_code setup_error;
+    if (std::filesystem::exists(std::filesystem::path(external_path) / "Setup/state.txt", setup_error)) {
+        HPVR_LOGI("[hpvr.quest.data] status=SETUP_UNFINISHED");
+        return false;
+    }
     constexpr std::array<std::string_view, 3> required_files{
         "system/HPBase.u",
         "system/HarryPotter.u",
@@ -421,11 +428,20 @@ extern "C" void android_main(android_app* app) {
     host.app = app;
     app->userData = &host;
     app->onAppCmd = OnAppCommand;
-HPVR_LOGI("[hpvr.quest.host] status=ENTER abi=arm64-v8a gate=C38 loading=WARNER_THEATER sprint=L3_TOGGLE running=MATCHED_TRANSLATION knights=ONESHOT_CLAMPED story=DRACO_THEN_OPTIONAL_FILCH peeves=MANDATORY_CONTACT ui=BOOK_HUD stairs=INVISIBLE_RAMPS_HIDDEN cutscene=6DOF_PCM_RELEASE basic_cast=SPELLNONE lesson=CLASSROOM_CAST_GHOST_BOARDS reward=APPROACH_FRED objective=OWNED_TEXT frog=ANIMATED_GROUNDED twins=STAGED_SWAP demo=FIRST_STEP_AND_CHALLENGE_END lesson_difficulty=ORIGINAL_OPTIONAL_RELAXED camera=LIVE_HARRY_OR_THEATRICAL vr_menu=CINEMATIC_RIG_WINDOW settings=VR3 defaults=HARRY_RELAXED_100_SSR30 ssr_budget=UNCHANGED_16_PLUS_4 map_transfer=LEV_TUT1_TO_LEV_TUT1B");
+HPVR_LOGI("[hpvr.quest.host] status=ENTER abi=arm64-v8a gate=C38 loading=WARNER_THEATER sprint=L3_TOGGLE running=MATCHED_TRANSLATION knights=ONESHOT_CLAMPED story=DRACO_THEN_OPTIONAL_FILCH peeves=MANDATORY_CONTACT ui=BOOK_HUD stairs=INVISIBLE_RAMPS_HIDDEN cutscene=6DOF_PCM_RELEASE basic_cast=SPELLNONE lesson=CLASSROOM_CAST_GHOST_BOARDS reward=APPROACH_FRED objective=OWNED_TEXT frog=ANIMATED_GROUNDED twins=STAGED_SWAP notices=FIRST_STEP_AND_CHALLENGE_END lesson_difficulty=ORIGINAL_OPTIONAL_RELAXED camera=LIVE_HARRY_OR_THEATRICAL vr_menu=CINEMATIC_RIG_WINDOW settings=VR3 defaults=HARRY_RELAXED_100_SSR30 ssr_budget=UNCHANGED_16_PLUS_4 map_transfer=LEV_TUT1_TO_LEV_TUT1B");
     if (!ValidatePortableCore()) {
         HPVR_LOGE("[hpvr.quest.host] status=PORTABLE_CORE_REJECTED");
         return;
     }
+#if defined(HPVR_DEVELOPER_MAPS) && HPVR_DEVELOPER_MAPS
+    // adb shell setprop debug.hpvr.developer_maps 1, then restart the app.
+    char developer_maps[PROP_VALUE_MAX]{};
+    if (__system_property_get("debug.hpvr.developer_maps", developer_maps) > 0 &&
+        std::string_view(developer_maps) == "1") {
+        hpvr::quest::SetDeveloperQuestMaps(true);
+        HPVR_LOGI("[hpvr.quest.host] developer_maps=ON preview=Lev2_Inc_A");
+    }
+#endif
     if (!PrepareOwnedScene(host)) {
         HPVR_LOGE("[hpvr.quest.host] status=C3_SCENE_REQUIRED");
         return;

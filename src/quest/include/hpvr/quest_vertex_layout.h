@@ -2,6 +2,9 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <utility>
+
+#include "hpvr/quest_chest.h"
 
 namespace hpvr::quest {
 // Prepared files keep their original strict layout. At runtime, recovered
@@ -23,8 +26,23 @@ bool ValidateAnimatedVertexLayout(const Actors& actors, const Pickups& pickups,
                !add(clip.first_vertex,std::uint64_t(actor.vertex_count)*clip.frame_count))return false;
         }
     }
-    for(const auto& pickup:pickups)
-        if(!add(pickup.first,std::uint64_t(pickup.count)*pickup.frames))return false;
+    // Animated pickups of one class (Chocolate Frogs) may draw one shared range.
+    std::map<std::uint64_t,std::uint64_t> animated;
+    // A SpawnThingy triggered again draws its own first bean's range (RestoreSpawnRepeats). A save with
+    // such a bean could not be loaded: CreateGpu checks the layout after the restore has added it.
+    std::map<std::int32_t,std::pair<std::uint64_t,std::uint64_t>> spawned;
+    for(const auto& pickup:pickups){
+        const auto count=std::uint64_t(pickup.count)*pickup.frames;
+        if constexpr(requires{pickup.actor_reference;}){
+            const int repeat=chest::SpawnRepeat(pickup.actor_reference);
+            const auto base=pickup.actor_reference-repeat*chest::kSpawnRepeatStride;
+            if(repeat==0)spawned.emplace(base,std::pair{std::uint64_t(pickup.first),count});
+            else if(repeat>0)if(const auto own=spawned.find(base);own!=spawned.end()&&own->second==std::pair{std::uint64_t(pickup.first),count})continue;
+        }
+        if(const auto shared=animated.find(pickup.first);pickup.frames>1&&shared!=animated.end()&&shared->second==count)continue;
+        if(!add(pickup.first,count))return false;
+        if(pickup.frames>1)animated.emplace(pickup.first,count);
+    }
     for(const auto& [first,count]:ranges){if(first!=begin)return false;begin+=count;}
     return begin==end;
 }

@@ -1,6 +1,30 @@
 #include "hpvr/quest_frontend.h"
+#include "hpvr/quest_gnome_ambush.h"  // gnome cue variants
+#include "hpvr/quest_spell_types.h"
+#include "hpvr/quest_remchase_scene.h"
+#include "hpvr/quest_flykeys_scene.h"
+#include "hpvr/quest_final_presentation.h"
 #include "hpvr/quest_campaign_progress.h"
+#include "hpvr/quest_chest.h"
+#include "hpvr/quest_wizard_cards.h"
 #include "hpvr/quest_charms_lesson.h"
+#include "hpvr/quest_cutscene_reachability.h"
+#include "hpvr/quest_hogfront2.h"
+#include "hpvr/quest_hogfront3.h"
+#include "hpvr/quest_fire2.h"
+#include "hpvr/quest_npc_controllers.h"
+#include "hpvr/quest_quid_metadata.h"
+#include "hpvr/quest_lumos.h"
+#include "hpvr/quest_troll_presentation.h"
+#include "hpvr/quest_sneak_ai.h"
+#include "hpvr/quest_sneak_tower.h"  // whispered incantations
+#include "hpvr/quest_fluffy_level.h"
+#include "hpvr/quest_creature_sounds.h"  // creature cue list
+#include "hpvr/quest_level_select_ui.h"
+#include "hpvr/quest_quid2_fidelity.h"
+#include "hpvr/quest_subtitles.h"
+#include "hpvr/quest_world_audio.h" // LevelInfo.Song
+#include "hpvr/quest_frontend_flow.h"  // credits roll
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -19,6 +43,16 @@
 #include <unistd.h>
 #include <fcntl.h>
 #endif
+// PCVR runtimes may reserve the left Menu button, so the PCVR build also
+// accepts both grips + B (xr_vulkan_smoke.cpp) and says so in its hints.
+#if defined(HPVR_PCVR)
+#define kVrMenuChordHelp "VR MENU - HOLD BOTH GRIPS + B OR MENU"
+#define kVrMenuChordShort "BOTH GRIPS + B"
+#else
+#define kVrMenuChordHelp "VR MENU - HOLD BOTH GRIPS + LEFT MENU"
+#define kVrMenuChordShort "BOTH GRIPS + MENU"
+#endif
+
 namespace hpvr::quest {
 namespace {
 std::string Fold(std::string s){for(auto& c:s) if(c>='A'&&c<='Z')c+=32;return s;}
@@ -33,9 +67,10 @@ std::string Text(const std::vector<std::uint8_t>& bytes,std::size_t& at) {
 }
 bool Valid(const ProgressSave& s) {
     const auto* map=FindQuestMap(s.map_id);
-    if(!map || s.map_id>=kPlayableQuestMapCount || s.phase>2 || s.page>14 || s.quest_stage>map->maximum_quest_stage || s.peeves_phase>3 || s.filch_resume_stage>23 || s.generation>1000000000ULL || s.health>100 || s.lesson_passes>4 || (s.card_taken&&!s.card_awarded))return false;
-    if(s.banked_beans>1000000 || s.spent_beans>1000000 || s.challenge_stars>1024)return false;
-    if((s.earned_cards&~0x1ffffffU)!=0 || (s.completed_maps&~0x3fffffffU)!=0)return false;
+    if(!map || !IsReachableQuestMap(map->id) || s.phase>2 || s.page>14 || s.quest_stage>map->maximum_quest_stage || s.peeves_phase>3 || s.filch_resume_stage>23 || s.generation>1000000000ULL || s.health>100 || s.lesson_passes>4 || (s.card_taken&&!s.card_awarded))return false;
+    if(s.banked_beans>1000000 || s.spent_beans>1000000 || s.challenge_stars>1024 || s.carried_stars>1024 ||
+       (s.item_flags&~campaign::kItemFlagBits)!=0)return false;
+    if(!cards::ValidCardMask(s.earned_cards) || (s.completed_maps&~0x3fffffffU)!=0)return false;
     if(std::ranges::any_of(s.house_points,[](unsigned n){return n>1000000;}) ||
        std::ranges::any_of(s.lesson_best,[](unsigned n){return n>100;}) ||
        std::ranges::any_of(s.lesson_points,[](unsigned n){return n>100;}))return false;
@@ -44,14 +79,16 @@ bool Valid(const ProgressSave& s) {
             [](unsigned char c){return (c<32&&c!='\n'&&c!='\r'&&c!='\t')||c>=127;});
     };
     if(!valid_state(s.graph_state,16384)||!valid_state(s.world_state,32768)||!valid_state(s.charms_state,4096))return false;
-    const auto valid_refs=[](const auto& refs,unsigned reward_map){
+    const bool castle_rewards=HasCastleRewards(s.map_id);
+    const auto valid_refs=[&](const auto& refs,unsigned reward_map,bool repeats_only){
         return refs.size()<=1024 && std::ranges::is_sorted(refs) &&
             std::adjacent_find(refs.begin(),refs.end())==refs.end() &&
             std::ranges::all_of(refs,[&](auto ref){return (ref>0&&ref<=100000)||
                 (IsWalkingSpellMap(reward_map)&&ref>=0x20000000+16&&ref<0x20000000+1600016)||
-                ((reward_map==3||reward_map==kHogwartsReturnMapId)&&ref>0x30000000&&ref<=0x30000000+100000);});
+                (castle_rewards&&chest::SpawnRepeat(ref)>=(repeats_only?1:0));});
     };
-    if(!valid_refs(s.collected_beans,s.map_id)||!valid_refs(s.activated_events,0))return false;
+    // Activated events may also mark repeated SpawnThingy pickups (repeat 1+).
+    if(!valid_refs(s.collected_beans,s.map_id,false)||!valid_refs(s.activated_events,0,true))return false;
     const auto finite=[](float f){return std::isfinite(f)&&std::abs(f)<2000;};
     if(!std::ranges::all_of(s.player,finite)||!finite(s.yaw))return false;
     for(const auto& a:s.cast)if(!std::ranges::all_of(a,finite))return false;
@@ -72,7 +109,7 @@ bool ReadBank(const std::filesystem::path& path,ProgressSave* out) {
     in.imbue(std::locale::classic());
     in>>magic>>version>>s.generation>>s.phase>>s.page;
     for(auto& v:s.player)in>>v;in>>s.yaw;
-    if(version<1 || version>10)return false;
+    if(version<1 || version>11)return false;
     for(unsigned i=0;i<(version==1?2U:version==2?3U:version==3?5U:11U);++i)for(auto& v:s.cast[i])in>>v;
     for(auto& v:s.doors)in>>v;
     if(version>=2)in>>s.quest_stage;
@@ -104,10 +141,11 @@ bool ReadBank(const std::filesystem::path& path,ProgressSave* out) {
         in>>std::ws;if(in.peek()!='"')return false;
         in>>std::quoted(s.charms_state);
     }else{
-        if(s.card_taken)s.earned_cards|=1U;
-        if(s.map_id==kBroomstickTrainingMapId&&std::binary_search(s.collected_beans.begin(),s.collected_beans.end(),265))s.earned_cards|=2U;
+        if(s.card_taken)s.earned_cards|=cards::SlotMask(101);
+        if(s.map_id==kBroomstickTrainingMapId&&std::binary_search(s.collected_beans.begin(),s.collected_beans.end(),265))s.earned_cards|=cards::SlotMask(1);
     }
     if(version>=10)in>>s.spent_beans;
+    if(version>=11)in>>s.carried_stars>>s.item_flags; // Older banks carry no stars or items.
     if(!in || magic!="HPVR_PROGRESS" || !Valid(s))return false;
     in>>std::ws;if(!in.eof())return false;*out=s;return true;
 }
@@ -152,7 +190,10 @@ bool WriteProgress(const std::filesystem::path& directory,unsigned slot,Progress
     auto next=*inout;next.generation=std::max(next.generation,latest.generation)+1;
     if(!Valid(next))return false;
     std::ostringstream body;body.imbue(std::locale::classic());
-    body<<"HPVR_PROGRESS 10 "<<next.generation<<' '<<next.phase<<' '<<next.page<<' '<<std::setprecision(9);
+    // Version 10 stays byte-identical for saves without travel inventory, so
+    // maps 0-5 write exactly what earlier builds wrote and read.
+    const bool travel_inventory=next.carried_stars||next.item_flags;
+    body<<"HPVR_PROGRESS "<<(travel_inventory?11:10)<<' '<<next.generation<<' '<<next.phase<<' '<<next.page<<' '<<std::setprecision(9);
     for(auto f:next.player)body<<f<<' ';body<<next.yaw<<' ';
     for(const auto& a:next.cast)for(auto f:a)body<<f<<' ';
     for(auto f:next.doors)body<<f<<' ';body<<next.quest_stage<<' '<<next.collected_beans.size()<<' ';
@@ -165,7 +206,9 @@ bool WriteProgress(const std::filesystem::path& directory,unsigned slot,Progress
     for(auto points:next.house_points)body<<points<<' ';
     for(auto score:next.lesson_best)body<<score<<' ';
     for(auto points:next.lesson_points)body<<points<<' ';
-    body<<std::quoted(next.charms_state)<<' '<<next.spent_beans<<'\n';
+    body<<std::quoted(next.charms_state)<<' '<<next.spent_beans;
+    if(travel_inventory)body<<' '<<next.carried_stars<<' '<<next.item_flags;
+    body<<'\n';
     std::ostringstream complete;complete<<body.str()<<'#'<<std::hex<<Hash(body.str())<<'\n';
     const auto payload=complete.str();
     if(payload.size()>131072)return false;
@@ -196,6 +239,21 @@ bool WriteProgress(const std::filesystem::path& directory,unsigned slot,Progress
 #endif
     ProgressSave verified;if(!ReadBank(path,&verified)||verified.generation!=next.generation)return false;
     *inout=next;return true;
+}
+std::vector<std::string> AuthoredMapSoundNames(const wand::Hp1ActorVisualCensus& census){
+    std::vector<std::string> names;
+    for(const auto& actor:census.actors){
+        const auto cls=Fold(actor.qualified_class_name);
+        const bool mover=cls.starts_with("engine.")&&cls.ends_with("mover"),special=cls=="engine.specialevent";
+        if(!mover&&!special)continue;
+        for(const auto& p:actor.serialized_properties){
+            const auto key=Fold(p.name);
+            const bool cue=mover?key=="openingsound"||key=="openedsound"||key=="closingsound"||key=="closedsound":key=="sound";
+            if(!cue||!p.object_reference_serialized||p.object_path.size()<2||Fold(p.object_path.front())!="hpsounds")continue;
+            if(std::ranges::none_of(names,[&](const auto& n){return Fold(n)==Fold(p.object_path.back());}))names.push_back(p.object_path.back());
+        }
+    }
+    return names;
 }
 bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned map_id){
     if(!out)return false;
@@ -232,18 +290,61 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
         for(unsigned i=0;i<6;++i){
             const auto n=std::to_string(i+1);
             a.book[i]=tile("system/HPMenu.u","FEBookTexture"+n);
-            a.folio_secret[i]=tile("system/HPMenu.u","FEFolioHarryTexture"+n,true);
+            // Tiles 3 and 6 only use their left 128 pixels: Harry's go into the right half.
+            a.folio_back[i]=tile("system/HPMenu.u","FEFolioBackTexture"+n,true);
+            if(i%3!=2)a.folio_harry[i]=tile("system/HPMenu.u","FEFolioHarryTexture"+n,true);
+            else{
+                const auto right=tile("system/HPMenu.u","FEFolioHarryTexture"+n,true);
+                a.folio_harry[i]=a.folio_back[i];
+                auto& shared=a.textures[a.folio_back[i]].rgba;const auto& harry=a.textures[right].rgba;
+                for(std::size_t y=0;y<256;++y)std::copy_n(harry.begin()+static_cast<std::ptrdiff_t>(y*1024),512,
+                    shared.begin()+static_cast<std::ptrdiff_t>(y*1024+512));
+                a.textures.pop_back();
+            }
             a.report[i]=tile("system/HPMenu.u","FEReportBackTexture"+n,true);
         }
         const std::array<std::string,3> tabs{"MainTabTexture","FolioTabTexture","ReportTabTexture"};
         for(unsigned i=0;i<3;++i)a.tabs[i]=tile("system/HPMenu.u",tabs[i],true);
         a.health_full=tile("system/HPBase.u","HarryBarFull",true);
         a.health_empty=tile("system/HPBase.u","HarryBarEmpty",true);
-        if(map_id==kHogwartsReturnMapId){
+        if(map_id==kHogwartsReturnMapId||IsRemembrallChase(map_id)||HasLumosChallengeRules(map_id)/*PeevesHead bar*/){  // Draco bar uses MalfoyHead
             a.boss_empty=tile("system/HPMenu.u","EnemyBarEmpty",true);
             a.peeves_health=tile("system/HPMenu.u","PeevesHead",true);
             a.malfoy_health=tile("system/HPMenu.u","MalfoyHead",true);
             a.has_boss_art=true;
+        }
+        if(HasFluffyBoss(map_id)){ // HPHud.DrawFluffyEnemyHealth bars (BossTarget IsA fluffy)
+            a.boss_empty=tile("system/HPMenu.u","EnemyBarEmpty",true);
+            a.fluffy_awake=tile("system/HPMenu.u","FluffyHeadMAwake",true);
+            a.fluffy_asleep=tile("system/HPMenu.u","FluffyHeadMAsleep",true);
+            const auto art=wand::load_hp1_p8_texture(root/"system/HPMenu.u",reference("system/HPMenu.u","FluffyHeadMAwake","Engine.Texture"),true);
+            if(art.status!=wand::Hp1ProfileStatus::ok||art.mips.empty()||art.mips.front().width!=art.mips.front().height||
+               art.mips.front().width<=kFluffyBarHeadWidth)throw std::runtime_error("FluffyHeadMAwake is not a square bar");
+            a.fluffy_bar_size=float(art.mips.front().width);
+            const auto band=[&](std::uint32_t index){const auto& pixels=a.textures.at(index).rgba;unsigned first=256,last=0;
+                for(unsigned y=0;y<256;++y)for(unsigned x=0;x<256;++x)if(pixels[(y*256+x)*4+3]>=128){first=std::min(first,y);last=std::max(last,y);}
+                return first<256?std::array<float,2>{float(first)/256,float(last+1)/256}:std::array<float,2>{0,1};};
+            a.fluffy_band=band(a.fluffy_awake);a.boss_empty_band=band(a.boss_empty);
+            a.has_fluffy_art=true;
+        }
+        const bool broom_lesson=map_id==kBroomstickTrainingMapId,fly_keys=map_id==flykeys::kFlyKeysMapId;
+        if(fly_keys||broom_lesson||IsQuidditchMap(map_id)){  // hoop bar under HPBase.TimerBarEmpty; BroomHud.SetHoopBarType
+            a.key_bar=tile("system/HPMenu.u",broom_lesson?"HoopTimer":fly_keys?"KeyBar":"SnitchBar",true);
+            a.key_bar_empty=tile("system/HPBase.u","TimerBarEmpty",true);
+            a.has_key_bar=true;
+        }
+        if(broom_lesson){a.hud.timer_full=tile("system/HPBase.u","TimerBarFull",true);a.hud.has_timer=true;}  // BroomHud.DrawCountdown
+        if(fly_keys||IsQuidditchMap(map_id)){  // baseQHudGame.SetFlyingKeys / SetQuidditchMatch
+            a.hud.hand_bar=tile("system/HPBase.u","HandBar",true);a.hud.bar_tip=tile("system/HPBase.u","BarTip",true);
+            a.hud.catch_target=tile("system/HPBase.u",fly_keys?"Key":"Snitch",true);
+            const std::array<std::string,4> hands{"OpenHand","HalfOpenHand","ClosedHand",fly_keys?"ClosedHandKey":"ClosedHandSnitch"};
+            for(unsigned i=0;i<4;++i)a.hud.hands[i]=tile("system/HPBase.u",hands[i],true);
+            a.hud.has_catch=true;
+        }
+        if(HasFire1Runtime(map_id)){a.hud.seed_icon=tile("system/HPMenu.u","FireSeedIcon",true);a.hud.has_seed=true;}  // SeedHudItem
+        if(HasFinaleRuntime(map_id)){  // HPHud.DrawEnemyHealth, BossTarget IsA BaseBossQuirrel
+            a.boss_empty=tile("system/HPMenu.u","EnemyBarEmpty",true);
+            a.hud.boss_bar=tile("system/HPMenu.u","VoldemortHead",true);a.hud.has_boss=true;
         }
         {
             const auto& pixels=a.textures.at(a.health_full).rgba;unsigned first=256,last=0;
@@ -291,7 +392,7 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
                 a.report_sand[i]=crop;
             }
         }
-        a.missing_small=tile("system/HPMenu.u","WizCardMissingSmallTexture",true);
+        a.missing_big=tile("system/HPMenu.u","WizCardMissingBigTexture",true); // also drawn at 128x128
         a.arrow_left=tile("system/HPMenu.u","FELeftArrowUpIcon",true);
         a.arrow_right=tile("system/HPMenu.u","FERightArrowUpIcon",true);
         auto defaults=wand::inspect_hp1_class_visual_defaults(root/"system/HPMenu.u",
@@ -318,14 +419,30 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
             if(!menu_line.empty()&&menu_line.back()=='\r')menu_line.pop_back();
             if(!menu_line.empty()&&menu_line.front()=='[')menu_section=Fold(menu_line);
             const std::string key(map->objective_key);
-            if(menu_section=="[text]"&&Fold(menu_line).starts_with(key))a.level_objective=menu_line.substr(key.size());
+            if(menu_section=="[text]"&&!key.empty()&&Fold(menu_line).starts_with(key))a.level_objective=menu_line.substr(key.size());
+            levels::AcceptHpMenuLine(menu_section,menu_line,&a.level_text);
+            if(menu_section=="[text]"&&Fold(menu_line).starts_with("wizard_card_new_")){ // biographies
+                const auto eq=menu_line.find('=');
+                if(eq!=std::string::npos)for(unsigned card=0;card<cards::kCardCount;++card)
+                    if(Fold(menu_line.substr(16,eq-16))==cards::BiographySuffix(cards::kWizardCards[card].id))
+                        a.card_bio[card]=menu_line.substr(eq+1);
+            }
         }
-        if(a.level_objective.empty())throw std::runtime_error("Missing owned level objective: "+
+        {
+            flow::IniSections pickup2; // Pickup2.int is optional: the page then shows no objective text.
+            if(flow::LoadIniStrings(root/"system/pickup2.int",&pickup2))
+                a.harry_card_objective=flow::Localize(pickup2,"all","harry_potter_card_objective");
+        }
+        if(a.level_objective.empty()&&!map->objective_key.empty())throw std::runtime_error("Missing owned level objective: "+
             (root/"system/hpmenu.int").string()+" open="+std::to_string(menu_strings.is_open())+" lines="+std::to_string(menu_lines));
         std::ifstream strings(root/"system/hpdialog.int");std::string line;
         while(std::getline(strings,line)){if(!line.empty()&&line.back()=='\r')line.pop_back();
             auto eq=line.find('=');if(eq!=std::string::npos)subtitles[Fold(line.substr(0,eq))]=line.substr(eq+1);}
-        for(const auto& [index,names]:pages){
+        // A row with a map interlude carries that book instead of the opening one
+        // (the opening book only runs on map 0, where a new game travels first).
+        if(const unsigned book=InterludeStoryBook(map_id);book){std::string book_error;
+            if(!flow::LoadStoryBook(root,book,&a,&a.story,&book_error))throw std::runtime_error("Story book "+std::to_string(book)+": "+book_error);
+        }else for(const auto& [index,names]:pages){
             if(index!=static_cast<int>(a.story.size()))throw std::runtime_error("Story index gap");
             StoryPage page;page.dialogue_name=names.second;page.subtitle=subtitles.at(Fold(names.second));
             for(unsigned i=0;i<4;++i)page.tiles[i]=tile("Textures/StoryBookTest.utx",names.first+"00"+std::to_string(i+1));
@@ -342,27 +459,9 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
             a.music.push_back(std::move(music));
         }
         a.smoke=tile("system/HPParticle.u","Smoke5");
-        a.card_face=tile("system/HProps.u","WizardCardDumbledoreTex0");
-        {
-            constexpr std::array<const char*,25> names{"Dumbledore","Merlin","Tilly","Burdock","Adalbert","Uric","Derwent","Cornelius",
-                "Newt","Edgar","Bowman","Godric","Morgan","Bertie","Salizar","Cassandra","Ignatia","Gifford","Elladora","Hengist",
-                "Helga","Rowena","Roderic","Herpo","Harry"};
-            for(unsigned page=0;page<a.card_atlas.size();++page){
-                a.card_atlas[page]=page<6?a.folio_secret[page]:a.card_face;
-                auto& atlas=a.textures[a.card_atlas[page]];
-                atlas.name="owned-folio-card-atlas-"+std::to_string(page);std::fill(atlas.rgba.begin(),atlas.rgba.end(),std::uint8_t{0});
-            }
-            for(unsigned index=0;index<names.size();++index){
-                const auto name=std::string("WizCard")+names[index]+"SmallTexture";
-                const auto art=wand::load_hp1_p8_texture(root/"system/HPMenu.u",reference("system/HPMenu.u",name,"Engine.Texture"),true);
-                if(art.status!=wand::Hp1ProfileStatus::ok||art.mips.empty()||art.mips.front().width!=128||art.mips.front().height!=128)
-                    throw std::runtime_error("Unsupported owned folio card: "+name);
-                auto& atlas=a.textures[a.card_atlas[index/4]].rgba;
-                const unsigned x0=(index%2)*128,y0=(index%4/2)*128;
-                for(unsigned y=0;y<128;++y)for(unsigned x=0;x<128;++x)
-                    std::copy_n(art.rgba8.begin()+(y*128+x)*4,4,atlas.begin()+((y+y0)*256+x+x0)*4);
-            }
-        }
+        // The 256x256 cards; the small ones are the same art, minified by the sampler.
+        for(unsigned index=0;index<cards::kCardCount;++index)
+            a.card_big[index]=tile("system/HPMenu.u","WizCard"+std::string(cards::kWizardCards[index].folio_stem)+"BigTexture",true);
         for(const auto& item:std::array<std::pair<std::string,std::string>,2>{{
             {"Sounds/AllDialog.uax","RON_001"},{"Sounds/Magic_sfx.uax","spell_dud"}}}){
             auto audio=wand::load_hp1_mpeg_sound(root/item.first,reference(item.first,item.second,"Engine.Sound"));
@@ -428,7 +527,10 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
             }
             a.bump_speech.push_back(std::move(profile));
         }
-        for(const auto& name:{"111Peeves1","fred_george_new_135","fred_george_new_133"}){
+        for(const auto& name:{"111Peeves1","fred_george_new_135","fred_george_new_133",
+            "111Peeves2","111Peeves3","111Peeves4","111Peeves5",  // tut1Peeves taunt and patrols (Lev_Tut1)
+            "EmotivePeeves19","EmotivePeeves20","EmotivePeeves21","EmotivePeeves22"}){
+            if(name[0]!='f'&&std::string_view(name)!="111Peeves1"&&map_id!=kIntroductionMapId)continue;
             auto voice=wand::load_hp1_mpeg_sound(root/"Sounds/AllDialog.uax",reference("Sounds/AllDialog.uax",name,"Engine.Sound"));
             if(voice.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(voice.error);
             a.gameplay_audio.push_back(std::move(voice));
@@ -455,9 +557,35 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
         a.card_pickup=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",reference("system/HPSounds.u","pickup_wizardcard2","Engine.Sound"));
         if(a.card_pickup.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(a.card_pickup.error);
         a.gameplay_audio.push_back(a.card_pickup);
+        bool ingredient_pickups=false;  // HProps.Dittany/FlobberwormMucus placed: their Touch plays the squish
+        // Retail opens a level on LevelInfo.Song (GameInfo.PostLogin) and is silent
+        // when it authors none, until a MusicEvent fires. Only Lev_Tut2, Lev5_Chess and
+        // Lev5_Final author one; happy_hogwarts was never a default.
+        const auto load_level_music=[&](const wand::Hp1ActorVisualCensus& census){
+            const auto track=[&](const std::vector<std::string>& path){
+                for(std::size_t i=0;i<a.music.size();++i)if(Fold(a.music[i].object_name)==Fold(path.back()))return static_cast<int>(i);
+                const auto package="Music/"+path.front()+".umx";
+                auto music=wand::load_hp1_mpeg_sound(root/package,reference(package,path.back(),"Engine.Music"));
+                if(music.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(music.error);
+                a.music.push_back(std::move(music));return static_cast<int>(a.music.size()-1);
+            };
+            a.level_music_index=~0U;
+            bool level=false;
+            for(const auto& actor:census.actors){
+                const bool info=!level&&actor.qualified_class_name=="Engine.LevelInfo";level|=info;
+                if(!info&&actor.qualified_class_name!="Engine.MusicEvent")continue;
+                FrontAssets::MusicCue cue;cue.actor_reference=actor.actor_reference;cue.tag=actor.tag;
+                for(const auto& prop:actor.serialized_properties)
+                    if(prop.name=="Song"&&!prop.object_path.empty())cue.music_index=track(prop.object_path);
+                if(!info)a.music_cues.push_back(std::move(cue));
+                else if(cue.music_index>=0&&!world_audio::LevelSong(census).empty())a.level_music_index=static_cast<unsigned>(cue.music_index);
+            }
+        };
         if(map_id!=kIntroductionMapId){
             const auto map_actors=wand::inspect_hp1_actor_visuals(root/map->package_path);
             if(map_actors.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(map_actors.error);
+            ingredient_pickups=std::ranges::any_of(map_actors.actors,[](const auto& actor){
+                const auto cls=Fold(actor.qualified_class_name);return cls=="hprops.dittany"||cls=="hprops.flobberwormmucus";});
             // Actor references belong to one package. Preserve the old audio
             // array prefix, but never associate map-zero NPC IDs with this map.
             a.bump_speech.clear();
@@ -469,35 +597,68 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
                 const auto canonical=voice.object_name;
                 a.gameplay_audio.push_back(std::move(voice));return canonical;
             };
-            if(map_id==kHogwartsReturnMapId){
+            if(map_id==kHogwartsReturnMapId||HasLumosChallengeRules(map_id)/*same tut3Peeves lines*/){
                 for(const auto* name:{"111Peeves2","111Peeves3","111Peeves4","111Peeves5","111Peeves7"})append_voice(name);
                 for(unsigned number:{19U,20U,21U,22U,31U,32U,33U,34U})append_voice("EmotivePeeves"+std::to_string(number));
             }
-            if(map_id==3){
-                const auto lessons=charms::LoadLessons(root,map_actors);
-                for(const auto& lesson:lessons){
+            if(HasWalkingSpellLesson(map_id)){
+                // Lev_Tut3: Flitwick's two charms; Lev2_Inc_A: Sprout's Incendio.
+                const auto required=HasLumosSpellProfile(map_id)?charms::kLumosLessons:charms::RequiredLessons(map_id==kCharmsTrainingMapId);
+                const auto lessons=charms::LoadLessons(root,map_actors,required);
+                for(unsigned spell=0;spell<lessons.size();++spell){
+                    if(!(required&(1U<<spell)))continue;
+                    const auto& lesson=lessons[spell];
                     if(!lesson.valid)throw std::runtime_error("Missing owned charms lesson audio: "+lesson.error);
                     for(const auto& property:lesson.properties)
                         if(property.text_value_serialized&&Fold(property.name).starts_with("lesson")&&!property.text_value.empty())
                             append_voice(property.text_value);
                 }
             }
+            // Lev2_Fire2 CutScene1/2/3 (Hagrid's hut interior) are unreachable
+            // authoring leftovers (fire2::AuditCensus); their lines need not resolve.
+            const auto unreachable_scenes=map_id==fire2::kMapId?fire2::AuditCensus(map_actors).unreachable_scenes:std::vector<std::int32_t>{};
             for(const auto& actor:map_actors.actors){
+                // Lines behind a WAITFOR that no bound track can
+                // cue never run in retail (HF3 CutScene2's unbound Harry/Cam).
+                const auto cut_tracks=cutscene::TracksFromActor(actor);
+                const auto cut_reach=cutscene::Analyze(cut_tracks);
                 std::map<std::int64_t,std::string> bumps;
                 for(const auto& prop:actor.serialized_properties){
                     if(!prop.text_value_serialized)continue;
                     const auto key=Fold(prop.name);
                     if(key=="bumplines"){
                         const auto first=prop.text_value.find('<'),last=prop.text_value.find('>');
+                        // A bracketed sentence is a designer note, not a
+                        // dialogue id (Lev3_PreDungeon George: "Talk to Fred cause ..."); retail
+                        // finds no sound for it and stays silent.
+                        if(first!=std::string::npos&&last!=std::string::npos&&last>first+1&&
+                           prop.text_value.substr(first+1,last-first-1).find(' ')!=std::string::npos)continue;
                         if(first!=std::string::npos&&last!=std::string::npos&&last>first+1)
                             bumps[std::max<std::int64_t>(0,prop.array_index)]=append_voice(prop.text_value.substr(first+1,last-first-1));
+                        else if(HasGroundsRuntime(map_id)&&prop.text_value.starts_with("[")&&prop.text_value.ends_with("]"))
+                            bumps[std::max<std::int64_t>(0,prop.array_index)]=Fold(prop.text_value);
                     }else if(key.starts_with("cast")&&key.ends_with("script")){
                         std::istringstream command(prop.text_value);std::string op,argument;
                         command>>op;std::getline(command,argument);op=Fold(op);
-                        if(dialogue::SpeechCommand(op)&&(op!="emote"||map_id==kHogwartsReturnMapId)){
+                        if(HasGroundsRuntime(map_id)&&op.starts_with("(")){op="emote";argument=prop.text_value;}
+                        // Grounds maps (5, HF2, HF3) speak EMOTE (TalkNEG)<id>.
+                        if(dialogue::SpeechCommand(op)&&(op!="emote"||map_id==kHogwartsReturnMapId||HasGroundsRuntime(map_id)||
+                            HasDungeonRuntime(map_id)/* Snape's Emote (TalkNeg) <114FlitwickLate6>, <SNAPE_003> */||
+                            HasFire1Runtime(map_id)/* Hagrid's EMOTE (Wave) <HAG_010> lines */)){
                             const auto name=dialogue::Resolve(argument,subtitles);
                             if(name.empty()){
                                 if(op=="emote"&&argument.find('<')==std::string::npos)continue;
+                                // A script track whose Cast[N] is empty never runs (Lev2_Inc_A
+                                // CutScene2 keeps a Hagrid template on Cast2Script).
+                                const auto slot=key.size()==11?static_cast<std::int64_t>(key[4]-'0'):-1;
+                                if(slot>=0&&std::ranges::none_of(actor.serialized_properties,[&](const auto& cast){
+                                    return Fold(cast.name)=="cast"&&std::max<std::int64_t>(0,cast.array_index)==slot&&
+                                        cast.object_reference_serialized&&cast.object_reference!=0;}))continue;
+                                if(cutscene::IsDeadScriptLine(cut_tracks,cut_reach,prop))continue;
+                                // Literal English TALK text (HF2 CutScene1) is a
+                                // subtitle-only line in retail; it has no voice to preload.
+                                if(op!="emote"&&dialogue::LiteralLine(argument,subtitles))continue;
+                                if(std::ranges::find(unreachable_scenes,actor.actor_reference)!=unreachable_scenes.end())continue;
                                 throw std::runtime_error("Unresolved owned dialogue: "+actor.object_name+": "+prop.text_value);
                             }
                             a.dialogue_aliases[dialogue::Argument(argument)]=append_voice(name);
@@ -509,27 +670,6 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
                     for(const auto& [index,voice_line]:bumps)speech.lines.push_back(voice_line);
                     a.bump_speech.push_back(std::move(speech));
                 }
-                const bool entry_song=map_id==kBroomstickTrainingMapId&&actor.qualified_class_name=="Engine.LevelInfo";
-                if(!entry_song&&actor.qualified_class_name!="Engine.MusicEvent")continue;
-                FrontAssets::MusicCue cue;cue.actor_reference=actor.actor_reference;cue.tag=actor.tag;
-                for(const auto& prop:actor.serialized_properties){
-                    if(prop.name=="PercentMusicVolume"&&prop.value.size()==1)
-                        cue.volume_percent=std::min(100U,static_cast<unsigned>(prop.value.front()));
-                    if(prop.name!="Song"||prop.object_path.empty())continue;
-                    const auto& name=prop.object_path.back();
-                    for(std::size_t i=0;i<a.music.size();++i)if(Fold(a.music[i].object_name)==Fold(name)){
-                        cue.music_index=static_cast<int>(i);break;
-                    }
-                    if(cue.music_index>=0)continue;
-                    const auto package="Music/"+prop.object_path.front()+".umx";
-                    auto music=wand::load_hp1_mpeg_sound(root/package,reference(package,name,"Engine.Music"));
-                    if(music.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(music.error);
-                    cue.music_index=static_cast<int>(a.music.size());a.music.push_back(std::move(music));
-                }
-                if(entry_song){
-                    if(cue.music_index<0)throw std::runtime_error("Missing owned broomstick entry music");
-                    a.level_music_index=static_cast<unsigned>(cue.music_index);
-                }else a.music_cues.push_back(std::move(cue));
             }
             if(map_id==kBroomstickTrainingMapId){
                 const auto hooch=wand::inspect_hp1_class_visual_defaults(root/"system/Tut2.u",
@@ -553,8 +693,52 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
                 for(unsigned number=1;number<=15;++number)
                     append_effect("Q_Through_Hoop"+std::string(number<10?"0":"")+std::to_string(number));
             }
-            // The challenge's MU1 music is triggered inside its first room.
-            // Keep the inherited Hogwarts track until that authored event.
+            // Chase sounds and the Draco lines BroomDraco loads in
+            // code (FindDialog), which no cutscene Say line collects.
+            if(map_id==remchase::kRemChaseMapId){
+                for(const auto name:remchase::kChaseDialogue)append_voice(std::string(name));
+                for(const auto view:remchase::kChaseSounds){
+                    const std::string name(view);
+                    if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))continue;
+                    auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",
+                        reference("system/HPSounds.u",name,"Engine.Sound"));
+                    if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
+                    a.gameplay_audio.push_back(std::move(sound));
+                }
+                // RemembrallReferee popups: Localize("all",key,"Pickup") in VR wording.
+                // First definition in [all] wins (UE1 GetPrivateProfileString).
+                std::map<std::string,std::string> popup_strings;std::ifstream pickup_strings(root/"system/pickup.int",std::ios::binary);
+                std::string pickup_line,pickup_section;
+                while(std::getline(pickup_strings,pickup_line)){
+                    if(!pickup_line.empty()&&pickup_line.back()=='\r')pickup_line.pop_back();
+                    if(!pickup_line.empty()&&pickup_line.front()=='['){pickup_section=Fold(pickup_line);continue;}
+                    const auto eq=pickup_line.find('=');
+                    if(pickup_section=="[all]"&&eq!=std::string::npos&&eq>0)popup_strings.try_emplace(Fold(pickup_line.substr(0,eq)),pickup_line.substr(eq+1));
+                }
+                for(const auto key:remchase::kChasePopupKeys){
+                    const auto found=popup_strings.find(Fold(std::string(key)));
+                    const auto text=found==popup_strings.end()?std::string{}:remchase::PopupText(found->second);
+                    if(text.empty())throw std::runtime_error("Missing owned chase popup: "+std::string(key));
+                    a.gameplay_popups.emplace_back(Fold(std::string(key)),text);
+                }
+            }
+            // Sounds the referee and the keys raise from code
+            // (progress chimes, bludger hits, crash).
+            if(map_id==flykeys::kFlyKeysMapId){
+                for(const auto& name:flykeys::GameplaySounds()){
+                    if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))continue;
+                    auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",
+                        reference("system/HPSounds.u",name,"Engine.Sound"));
+                    if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
+                    a.gameplay_audio.push_back(std::move(sound));
+                }
+            }
+            load_level_music(map_actors);
+        }else{
+            // Lev_Tut1's 14 MusicEvents (Peeves, Draco, the entry stairs).
+            const auto actors=wand::inspect_hp1_actor_visuals(root/std::string(map->package_path));
+            if(actors.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(actors.error);
+            load_level_music(actors);
         }
         // Append additional object effects without changing the existing dialogue prefix.
         for(const auto& [package,name]:std::array<std::pair<const char*,const char*>,4>{{
@@ -564,7 +748,7 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
             if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
             a.gameplay_audio.push_back(std::move(sound));
         }
-        if(map_id==3||map_id==kHogwartsReturnMapId)for(const auto* name:{"METAL_CHEST_OPEN_2","METAL_CHEST_OPEN_4","WOOD_CHEST_OPEN_1","WOOD_CHEST_OPEN_2","chest_landing"}){
+        if(HasCastleRewards(map_id))for(const auto* name:{"METAL_CHEST_OPEN_2","METAL_CHEST_OPEN_4","WOOD_CHEST_OPEN_1","WOOD_CHEST_OPEN_2","chest_landing"}){
             auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",reference("system/HPSounds.u",name,"Engine.Sound"));
             if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
             a.gameplay_audio.push_back(std::move(sound));
@@ -577,6 +761,288 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
             auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",reference("system/HPSounds.u",name,"Engine.Sound"));
             if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
             a.gameplay_audio.push_back(std::move(sound));
+        }
+        // Lev2_Fire2 creature sounds (snails, tentacula, SpikyBush,
+        // Doxie1, FireCrab, rolllog). Dormant until map 11 is in kQuestMaps.
+        if(map_id==fire2::kMapId)for(std::size_t i=0;i<fire2::kGameplaySounds.size();++i){
+            const std::string object(fire2::kGameplaySounds[i]);
+            auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",reference("system/HPSounds.u",object,"Engine.Sound"));
+            // The appended retail cues are optional like the Incendio ones. HPSounds.u
+            // holds two pig_squeal1 exports and the first is RIFF/WAVE: try the later
+            // same-named exports, else leave the cue silent instead of failing the frontend.
+            if(sound.status!=wand::Hp1ProfileStatus::ok&&i>=fire2::kRequiredGameplaySounds){
+                for(const auto& e:tables.at("system/HPSounds.u").exports){
+                    if(e.qualified_class_name!="Engine.Sound"||e.object_path.empty()||Fold(e.object_path.back())!=Fold(object))continue;
+                    sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",e.reference);if(sound.status==wand::Hp1ProfileStatus::ok)break;}
+                if(sound.status!=wand::Hp1ProfileStatus::ok)continue;
+            }
+            if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
+            a.gameplay_audio.push_back(std::move(sound));
+        }
+        // Snails-only grounds rows (Lev2_fire1): the walkers' slither,
+        // stun and slime-trail cues (Snail.uc, SnailTrailColObj). Audio is read at
+        // load, not cooked, so the row's cook is unchanged.
+        if(HasGroundsSnails(map_id))for(const auto* name:{"snail_slither1","snail_slither2","snail_ouch1","snail_ouch2","snail_hit_01","snail_hit_02"}){
+            if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(std::string(name));}))continue;
+            auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",reference("system/HPSounds.u",name,"Engine.Sound"));
+            if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
+            a.gameplay_audio.push_back(std::move(sound));
+        }
+        if(map_id==kHogwartsGroundsMapId)for(const auto* name:{"wizardcard_rotate","snail_slither1","snail_slither2","snail_ouch1","snail_ouch2","snail_hit_01","snail_hit_02","vt_small_attack1","vt_small_attack2","vt_small_attack3","vt_small_attack4","vt_small_attack5"}){
+            auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",reference("system/HPSounds.u",name,"Engine.Sound"));
+            if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
+            a.gameplay_audio.push_back(std::move(sound));
+        }
+        // Incendio maps: Harry's three incantations and the plant reaction
+        // cues. Optional like the authored sounds: a missing or non-MPEG cue
+        // stays silent (the cast then keeps the generic spell sound).
+        if(HasIncendioSpellProfile(map_id)){
+            std::vector<std::string_view> names(kIncendioIncantations.begin(),kIncendioIncantations.end());
+            names.insert(names.end(),kIncendioReactionSounds.begin(),kIncendioReactionSounds.end());
+            // Map 6 (cook 47) plays the Director's 36 cues.
+            // Rows 7, 12 and 15 too. Row 12 also plans fire1::Level's fire-seed, boulder and FireCrab cues.
+            if(HasCreatureRuntime(map_id))names.insert(names.end(),creature_sys::kCreatureSounds.begin(),creature_sys::kCreatureSounds.end());
+            if(HasFire1Runtime(map_id))names.insert(names.end(),creature_sys::kFire1Sounds.begin(),creature_sys::kFire1Sounds.end());
+            // Lev3_Troll (cook 3) runs a creatures-only director with a FireCrab;
+            // kCreatureSounds has no crab cues, so the FireCrab's are appended.
+            if(HasDirectorCreaturesOnly(map_id))names.insert(names.end(),creature_sys::kFireCrabSounds.begin(),creature_sys::kFireCrabSounds.end());
+            if(HasStandaloneSnails(map_id))names.insert(names.end(),creature_sys::kSnailSounds.begin(),creature_sys::kSnailSounds.end());
+            if(HasDungeonRuntime(map_id)||ingredient_pickups)names.push_back("troll_booger_squish");  // ingredient pickup (optional) any map that places one
+            // Lev5_Snare room cues (snare::kSnareRoomSounds, HPSounds.Hub5_sfx).
+            if(HasSnareRoom(map_id))for(const auto* name:{"DS_Hit_01","DS_Hit_02","DS_Hit_03","DS_Hit_04","DS_Hit_05_Long","DS_Hit_06",
+                "DS_Hit_07","DS_grows1","DS_grows2","DS_pod_hit1","DS_pod_hit2"})names.emplace_back(name);
+            for(const auto name:names){
+                if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(std::string(name));}))continue;
+                std::int32_t object=0;
+                try{object=reference("system/HPSounds.u",std::string(name),"Engine.Sound");}catch(const std::exception&){continue;}
+                auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",object);
+                if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+            }
+        }
+        // Fluffy boss and flute cues (fluffy_sfx, hub5_sfx, critters2, Hub3).
+        // Optional like the Incendio cues: a missing or non-MPEG cue stays silent.
+        if(HasFluffyBoss(map_id)){
+            std::vector<std::string_view> names{fluffy_level::kFallSound,fluffy_level::kBiteSound,flute::kHitSound,flute::kMissSound,
+                "Fluffy_behind_door","troll_fall"};
+            names.insert(names.end(),fluffy_level::kPantSounds.begin(),fluffy_level::kPantSounds.end());
+            names.insert(names.end(),fluffy_level::kBarkSounds.begin(),fluffy_level::kBarkSounds.end());
+            names.insert(names.end(),fluffy_level::kSnarlSounds.begin(),fluffy_level::kSnarlSounds.end());
+            for(const auto name:names){
+                if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(std::string(name));}))continue;
+                std::int32_t object=0;
+                try{object=reference("system/HPSounds.u",std::string(name),"Engine.Sound");}catch(const std::exception&){continue;}
+                auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",object);
+                if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+            }
+        }
+        // Tut1Gnome ambush cues (spot, bump hit, laugh, taunt).
+        // Optional like the Incendio cues; appended after every fixed cue.
+        // every retail Rand() variant (spoth1-4, hit1/2/4/5/6, laugh1/2/3/5,
+        // taunt1-4) plus the waitforAttack jump1-3 and pant2/4/5/6, and the knockback
+        // fall1-5 / stunned dazed1-3 (gnome_ambush::SoundName).
+        std::vector<std::string_view> gnome_cues;
+        if(IsPreDungeonQuestMap(map_id)||HasGnomes(map_id))for(const auto sound:{gnome_ambush::Sound::Spot,gnome_ambush::Sound::Hit,gnome_ambush::Sound::Laugh,
+            gnome_ambush::Sound::Taunt,gnome_ambush::Sound::Jump,gnome_ambush::Sound::Pant,gnome_ambush::Sound::Fall,gnome_ambush::Sound::Dazed})
+            for(unsigned v=0;v<gnome_ambush::VariantCount(sound);++v)if(const auto n=gnome_ambush::SoundName(sound,v);!n.empty())gnome_cues.push_back(n);
+        for(const auto cue:gnome_cues){
+            const std::string name(cue);
+            if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))continue;
+            std::int32_t object=0;
+            try{object=reference("system/HPSounds.u",name,"Engine.Sound");}catch(const std::exception&){continue;}
+            auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",object);
+            if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+        }
+        // The map's own Mover sounds and SpecialEvent sounds (spawn_flash,
+        // bushes_rustle, door and pedestal sounds), read from the owned level.
+        // Appended after every fixed cue, so the earlier indices never move.
+        if(PlaysAuthoredMoverSounds(map_id)){
+            const auto authored=wand::inspect_hp1_actor_visuals(root/map->package_path);
+            if(authored.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(authored.error);
+            for(const auto& name:AuthoredMapSoundNames(authored)){
+                if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))continue;
+                std::int32_t object=0;
+                try{object=reference("system/HPSounds.u",name,"Engine.Sound");}catch(const std::exception&){continue;}
+                // A missing or non-MPEG optional cue stays silent; it never blocks the map.
+                auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",object);
+                if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+            }
+        }
+        // Snapes_Office: the Jellybean HitWall cue of the bean barrage and the
+        // owned hpcredits.int roll (both optional: silent / "THE END" without them).
+        if(HasEndingScene(map_id)){
+            if(std::ranges::none_of(a.gameplay_audio,[](const auto& sound){return Fold(sound.object_name)=="bean_bounce";})){
+                std::int32_t object=0;
+                try{object=reference("system/HPSounds.u","bean_bounce","Engine.Sound");}catch(const std::exception&){object=0;}
+                if(object){auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",object);
+                    if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));}
+            }
+            std::string credits_error;
+            if(!flow::LoadCredits(root,&a.credits,&credits_error))a.credits.clear();
+        }
+        // HF2 has no snails, plants or cards; it adds only the
+        // SpecialEvent6 rustle that Hagrid's PatrolPoints 0-2 send while he
+        // clips the dragon bush, plus wizardcard_rotate (the grounds runtime's
+        // CARD APPEARANCE channel is required at load).
+        if(map_id==kHogwartsFront2MapId)for(const auto* name:{"bushes_rustle","wizardcard_rotate"}){
+            if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(std::string(name));}))continue;
+            auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",reference("system/HPSounds.u",name,"Engine.Sound"));
+            if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
+            a.gameplay_audio.push_back(std::move(sound));
+        }
+        // HF3 runs the same grounds runtime, so it needs the CARD APPEARANCE clip as well
+        // (without it map 10 failed to load: "CARD APPEARANCE CHANNEL").
+        if(map_id==kHogwartsFront3MapId)for(const auto* name:{"wizardcard_rotate"}){
+            if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(std::string(name));}))continue;
+            auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",reference("system/HPSounds.u",name,"Engine.Sound"));
+            if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
+            a.gameplay_audio.push_back(std::move(sound));
+        }
+        // Quidditch match cues (Lee Jordan's QuidCommentator
+        // lines from the owned Hub2.u defaults, then the match effects). Appended
+        // last and optional: a missing or non-MPEG line stays silent, as in retail
+        // when FindDialog fails, and never blocks the map.
+        if(HasQuidditchMatch(map_id)){
+            std::vector<std::string> lines;
+            try{
+                quidditch::CommentTable table;
+                if(quidditch::DecodeCommentTable(quidditch::LoadQuidClassDefaults(root).commentator,table))
+                    for(const auto& comment:table.variants)for(const auto& house:comment)lines.insert(lines.end(),house.begin(),house.end());
+            }catch(const std::exception&){}
+            for(const auto& name:lines){
+                if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))continue;
+                std::int32_t object=0;
+                try{object=reference("Sounds/AllDialog.uax",name,"Engine.Sound");}catch(const std::exception&){continue;}
+                auto voice=wand::load_hp1_mpeg_sound(root/"Sounds/AllDialog.uax",object);
+                if(voice.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(voice));
+            }
+            std::vector<std::string> effects{"Q_Whistle_Short","Q_Harry_Crash","big_cheerstream","Q_Bludger_Hit1","Q_Bludger_Hit2"};
+            for(unsigned n=1;n<=15;++n)effects.push_back("Q_Through_Hoop"+std::string(n<10?"0":"")+std::to_string(n));
+            for(unsigned n=1;n<=3;++n)effects.push_back("Q_Collision"+std::to_string(n));
+            for(unsigned n=1;n<=4;++n)effects.push_back("Q_Hurrah"+std::to_string(n));
+            for(const auto& name:effects){
+                if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))continue;
+                std::int32_t object=0;
+                try{object=reference("system/HPSounds.u",name,"Engine.Sound");}catch(const std::exception&){continue;}
+                auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",object);
+                if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+            }
+        }
+        // Har_inc Lumos incantations and the gargoyle growl.
+        if(lumos::HasLumosProfile(map_id))for(const auto name:lumos::GameplaySounds()){
+            auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",reference("system/HPSounds.u",std::string(name),"Engine.Sound"));
+            if(sound.status!=wand::Hp1ProfileStatus::ok)throw std::runtime_error(sound.error);
+            a.gameplay_audio.push_back(std::move(sound));
+        }
+        // Troll chapter cues (BossTrollChase, BathroomTroll, club,
+        // throwables) and Ron's script-spoken lines; optional like the authored sounds.
+        if(HasTrollChase(map_id)){
+            const auto optional=[&](const char* package,std::string_view path){
+                const auto dot=path.find_last_of('.');const std::string name(path.substr(dot==std::string_view::npos?0:dot+1));
+                if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))return;
+                std::int32_t object=0;
+                try{object=reference(package,name,"Engine.Sound");}catch(const std::exception&){return;}
+                auto sound=wand::load_hp1_mpeg_sound(root/package,object);
+                if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+            };
+            for(const auto path:troll::kTrollChapterSounds)optional("system/HPSounds.u",path);
+            for(const auto key:troll::kTrollChapterScriptDialogue)optional("Sounds/AllDialog.uax",key);
+        }
+        // Sneak maps: Filch barks (142Filch B/C/D bank) from AllDialog and the
+        // lantern, Mrs Norris and cloak cues from HPSounds. Optional like the authored
+        // sounds and appended last, so every earlier index stays where it was.
+        if(IsSneakQuestMap(map_id)){
+            const auto append=[&](const std::string& package,const std::string& name){
+                if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))return;
+                std::int32_t object=0;
+                try{object=reference(package,name,"Engine.Sound");}catch(const std::exception&){return;}
+                auto sound=wand::load_hp1_mpeg_sound(root/package,object);
+                if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+            };
+            for(const auto key:sneak::kFilchDialogBank)append("Sounds/AllDialog.uax",std::string(key));
+            for(const auto path:{sneak::kLanternCreak,sneak::kNorrisHiss,sneak::kNorrisScreech,sneak::kCloakInvisibleSound,sneak::kCloakVisibleSound}){
+                // "group.sound": HPSounds.u groups first, then the Sounds/<group>.uax package.
+                const auto dot=path.find_last_of('.');
+                const std::string name(dot==std::string_view::npos?path:path.substr(dot+1));
+                append("system/HPSounds.u",name);
+                if(dot!=std::string_view::npos)append("Sounds/"+std::string(path.substr(0,dot))+".uax",name);
+            }
+            // Whispered incantations (bInSneak): HPSounds Har_inc QSpells*_q.
+            for(const auto name:sneak_tower::kWhisperSounds)append("system/HPSounds.u",std::string(name));
+        }
+        // Har_inc incantations of the other spells on every row where Harry casts.
+        if(map_id==kIntroductionMapId||(IsWalkingSpellMap(map_id)&&!IsSneakQuestMap(map_id))){
+            const auto append=[&](std::string_view name){
+                if(name.empty()||std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(std::string(name));}))return;
+                std::int32_t object=0;
+                try{object=reference("system/HPSounds.u",std::string(name),"Engine.Sound");}catch(const std::exception&){return;}
+                auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",object);
+                if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+            };
+            for(const auto name:kFlipendoIncantations)append(name);
+            if(map_id!=kIntroductionMapId){
+                for(const auto name:kWingardiumIncantations)append(name);
+                for(const auto name:kAlohomoraIncantations)append(name);
+            }
+        }
+        // Wizard chess (Hub5_sfx): piece move/explode and the
+        // sword clashes. Optional cues, appended last; only kMapChessBoard maps.
+        if(HasChessBoard(map_id)){
+            std::vector<std::string> names{"chess_piece_move","chess_piece_explode"};
+            for(int i=1;i<=13;++i)names.push_back("sword"+std::to_string(i));
+            for(int i=1;i<=6;++i)names.push_back("swordswipe"+std::to_string(i));
+            for(const auto& name:names){
+                if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))continue;
+                std::int32_t object=0;
+                try{object=reference("system/HPSounds.u",name,"Engine.Sound");}catch(const std::exception&){continue;}
+                auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",object);
+                if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+            }
+        }
+        // Ambient animal cues: HarryPotter.pig's PlaySound(pig_squeal1) on the
+        // chapter-2/3 generic-cast maps that place pigs (Lev2_Fire2, Lev2_fire1). Optional,
+        // appended last, so every earlier index stays where it was.
+        if(map&&!UsesChapterOneRules(map_id)&&UsesGenericCast(map_id)){
+            const auto placed=wand::inspect_hp1_actor_visuals(root/map->package_path);
+            if(placed.status==wand::Hp1ProfileStatus::ok&&std::ranges::any_of(placed.actors,[](const auto& actor){
+                   return npcs::AnimalScriptForClass(Fold(actor.qualified_class_name))==npcs::AmbientScript::pig;})){
+                const std::string name(npcs::kPigSqueal.name);
+                std::int32_t object=0;bool found=true;
+                try{object=reference("system/HPSounds.u",name,"Engine.Sound");}catch(const std::exception&){found=false;}
+                if(found&&std::ranges::none_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);})){
+                    auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",object);
+                    // The first pig_squeal1 export is RIFF/WAVE: try the later same-named exports (as the Fire2 bank
+                    // does) so Lev2_fire1's pigs are not silent.
+                    if(sound.status!=wand::Hp1ProfileStatus::ok)for(const auto& e:tables.at("system/HPSounds.u").exports){
+                        if(e.qualified_class_name!="Engine.Sound"||e.object_path.empty()||Fold(e.object_path.back())!=Fold(name))continue;
+                        sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",e.reference);if(sound.status==wand::Hp1ProfileStatus::ok)break;}
+                    if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+                }
+            }
+        }
+        // Lev3_Quid2: the map's SpecialEvent and Mover one-shots (InvisSound's
+        // HAR_invisible in the cloak scene). Optional, appended last: earlier indices stay.
+        if(quidditch::quid2::HasRetailPresentation(map_id)){
+            const auto authored=wand::inspect_hp1_actor_visuals(root/map->package_path);
+            if(authored.status==wand::Hp1ProfileStatus::ok)for(const auto& name:AuthoredMapSoundNames(authored)){
+                if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))continue;
+                std::int32_t object=0;
+                try{object=reference("system/HPSounds.u",name,"Engine.Sound");}catch(const std::exception&){continue;}
+                auto sound=wand::load_hp1_mpeg_sound(root/"system/HPSounds.u",object);
+                if(sound.status==wand::Hp1ProfileStatus::ok)a.gameplay_audio.push_back(std::move(sound));
+            }
+        }
+        // Lev5_Final controller cues (potion shuffles, pillar thumps and
+        // explosions, mirror turn, Voldemort's speech/emotes and the wobble
+        // narration). Optional and appended last, like the other map cues.
+        if(HasFinaleRuntime(map_id))for(const auto& id:finale::FinaleGameplaySounds()){
+            const auto name=finale::FinaleSoundObject(id);
+            if(std::ranges::any_of(a.gameplay_audio,[&](const auto& sound){return Fold(sound.object_name)==Fold(name);}))continue;
+            for(const auto& package:finale::FinaleSoundPackages(id)){
+                std::int32_t object=0;
+                try{object=reference(package,name,"Engine.Sound");}catch(const std::exception&){continue;}
+                auto sound=wand::load_hp1_mpeg_sound(root/package,object);
+                if(sound.status==wand::Hp1ProfileStatus::ok){a.gameplay_audio.push_back(std::move(sound));break;}
+            }
         }
         const std::map<char,std::array<unsigned char,7>> glyphs{
             {'A',{14,17,17,31,17,17,17}},{'B',{30,17,17,30,17,17,30}},
@@ -618,19 +1084,50 @@ bool LoadFrontAssets(const std::filesystem::path& root,FrontAssets* out,unsigned
 }
 void QuestFrontEnd::RefreshSlots(){for(unsigned i=0;i<3;++i){ProgressSave s;occupied[i]=ReadProgress(saves,i,&s);}}
 bool QuestFrontEnd::Save(){
+    if(slot==kPracticeSlot){message.clear();return true;} // practice is never saved
     const bool ok=WriteProgress(saves,slot,&progress);
     if(!ok){message="SAVE FAILED - PREVIOUS SAVE KEPT";screen=FrontScreen::Stub;selection=0;}
     else message.clear();
     RefreshSlots();return ok;
 }
-void QuestFrontEnd::BeginStory(unsigned first_page){screen=FrontScreen::Story;page=std::min(first_page,13U);page_time=0;page_voice_started=false;}
-void QuestFrontEnd::BeginGame(){screen=FrontScreen::Game;paused=FrontScreen::Game;selection=0;error_notice.clear();}
+void QuestFrontEnd::BeginStory(unsigned first_page){screen=FrontScreen::Story;page=std::min(first_page,13U);page_time=0;page_voice_started=false;story_interlude=false;}
+void QuestFrontEnd::ShowInterludePage(unsigned index){
+    if(assets.story.empty())return;
+    screen=FrontScreen::Story;paused=FrontScreen::Game;story_interlude=true;page=std::min<unsigned>(index,static_cast<unsigned>(assets.story.size())-1U);
+}
+void QuestFrontEnd::BeginGame(){story_interlude=false;screen=FrontScreen::Game;paused=FrontScreen::Game;selection=0;error_notice.clear();}
 void QuestFrontEnd::ShowError(std::string text){
     if(text.empty())text="UNKNOWN ERROR";
     message=text;error_notice=std::move(text);screen=FrontScreen::Main;selection=0;
 }
-void QuestFrontEnd::ShowDemoNotice(bool finished){
-    screen=finished?FrontScreen::DemoEnd:FrontScreen::Welcome;selection=0;debug_pinned=false;
+void QuestFrontEnd::ShowNotice(bool finished){
+    screen=finished?FrontScreen::ReleaseEnd:FrontScreen::Welcome;selection=0;debug_pinned=false;
+    confirm_down_=back_down_=stick_down_=horizontal_down_=true;
+}
+// end-game presentation (stages come from flow::FrontendFlow).
+// FEFolioPage layout (640x480 book canvas): SmallCardBmp[4], LargeCardBmp and rows.
+namespace {
+constexpr std::array<std::array<float,2>,cards::kFolioPageSize> kFolioSmallCards{{{49,130},{49,268},{449,131},{451,268}}};
+constexpr std::array<float,2> kFolioLargeCard{182,31};
+constexpr unsigned kFolioRows=cards::kFolioPageSize+3;
+constexpr unsigned kFolioHarryPage=cards::kFolioPageCount-1;
+constexpr unsigned TurnFolioPage(unsigned page,bool forward){ // Forward / BackButton stop at both ends
+    return forward?std::min(page+1,kFolioHarryPage):page==0?0U:page-1;
+}
+} // namespace
+void QuestFrontEnd::ShowEndGameFolio(bool secret_card){
+    // FEBook.EndGame: FolioPage.PageNum=6, and selectedCardID=100 with every card in the book.
+    screen=FrontScreen::Cards;card_page=cards::kFolioPageCount-1;selection=0;debug_pinned=false;
+    folio_selected=secret_card?static_cast<int>(cards::kHarryCardSlot):-1;
+    end_game_folio=true;end_game_secret_card=secret_card;credits_time=0;
+    confirm_down_=back_down_=stick_down_=horizontal_down_=true;
+}
+void QuestFrontEnd::ShowCredits(){
+    screen=FrontScreen::Credits;selection=0;end_game_folio=false;credits_time=0;
+    confirm_down_=back_down_=stick_down_=horizontal_down_=true;
+}
+void QuestFrontEnd::FinishEndGame(){
+    screen=FrontScreen::Main;selection=0;end_game_folio=false;end_game_secret_card=false;credits_time=0;
     confirm_down_=back_down_=stick_down_=horizontal_down_=true;
 }
 void QuestFrontEnd::ToggleVrMenu(){
@@ -642,8 +1139,19 @@ FrontAction QuestFrontEnd::Input(float move_y,bool confirm,bool back,float move_
     bool press=confirm&&!confirm_down_,cancel=back&&!back_down_;
     confirm_down_=confirm;back_down_=back;
     bool stick=std::abs(move_y)>0.65F;int step=0;
+    // Snapes_Office has no objective text in retail: the level starts without the panel.
+    if(screen==FrontScreen::Objective&&assets.level_objective.empty()){BeginGame();return FrontAction::BeginLevel;}
     if(stick&&!stick_down_)step=move_y>0?-1:1;stick_down_=stick;
     const bool horizontal=std::abs(move_x)>0.65F;
+    // The end-game folio and credits only page and advance; the scene's
+    // flow::FrontendFlow owns the stage (folio -> credits -> MAIN).
+    if(end_game_folio||screen==FrontScreen::Credits){
+        if(screen==FrontScreen::Cards&&horizontal&&!horizontal_down_)
+            card_page=TurnFolioPage(card_page,move_x>0);
+        horizontal_down_=horizontal;
+        return press||cancel?FrontAction::EndGameNext:FrontAction::None;
+    }
+    levels::ObserveLevelEntry(*this); // between-level summary baseline.
     if(screen==FrontScreen::Letter){
         if(press||cancel){screen=FrontScreen::Game;return FrontAction::Resume;}
         return FrontAction::None;
@@ -718,30 +1226,42 @@ FrontAction QuestFrontEnd::Input(float move_y,bool confirm,bool back,float move_
             vr.turning_mode=vr.turning_mode==TurningMode::Snap?TurningMode::Smooth:TurningMode::Snap;
             vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
         }
+        if(selection==kVrSubtitlesRow&&(press||(horizontal&&!horizontal_down_))){
+            vr.subtitles=subtitles::NextSetting(vr.subtitles,horizontal&&move_x<0?-1:1);
+            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
+        }
         if(selection==kVrTurnSpeedRow&&(press||(horizontal&&!horizontal_down_))){
             vr.smooth_turn_speed=std::clamp(vr.smooth_turn_speed+(horizontal&&move_x<0?-30:30),30,180);
             vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
         }
         horizontal_down_=horizontal;return FrontAction::None;
     }
-    if(screen==FrontScreen::Cards&&horizontal&&!horizontal_down_)
-        card_page=(card_page+7+(move_x>0?1:-1))%7;
+    // Chapter pages and the between-level summary.
+    if(screen==FrontScreen::Levels||screen==FrontScreen::LevelSummary){
+        const int page_step=horizontal&&!horizontal_down_?(move_x>0?1:-1):0;
+        horizontal_down_=horizontal;return levels::LevelScreensInput(*this,step,press,cancel,page_step);
+    }
+    if(screen==FrontScreen::Cards&&horizontal&&!horizontal_down_){
+        card_page=TurnFolioPage(card_page,move_x>0);
+        if(card_page==kFolioHarryPage)selection=std::max(selection,cards::kFolioPageSize);
+    }
     horizontal_down_=horizontal;
     unsigned count=0;
     switch(screen){
     case FrontScreen::Main:count=5;break;
-    case FrontScreen::Levels:count=kPlayableQuestMapCount+1;break;
     case FrontScreen::LevelSlots:count=4;break;
     case FrontScreen::LevelStart:count=2;break;
     case FrontScreen::Slots:count=4;break;
     case FrontScreen::Slot:count=3;break;
     case FrontScreen::Replace:count=2;break;
     case FrontScreen::Pause:count=5;break;
-    case FrontScreen::Cards:count=3;break;
+    case FrontScreen::Cards:count=kFolioRows;break; // four cards, next, previous, back
     case FrontScreen::Report:count=1;break;
     default:break;
     }
     if(count&&step)selection=(selection+count+step)%count;
+    if(step&&screen==FrontScreen::Cards&&card_page==kFolioHarryPage&&selection<cards::kFolioPageSize) // no small cards there
+        selection=step>0?cards::kFolioPageSize:kFolioRows-1;
     if(cancel){
         if(screen==FrontScreen::Game){paused=screen;screen=FrontScreen::Pause;selection=0;}
         else if(screen==FrontScreen::Story){paused=screen;screen=FrontScreen::Pause;selection=0;}
@@ -754,15 +1274,21 @@ FrontAction QuestFrontEnd::Input(float move_y,bool confirm,bool back,float move_
     switch(screen){
     case FrontScreen::Main:
         if(selection==0){RefreshSlots();screen=FrontScreen::Slots;}
-        else if(selection==4){screen=FrontScreen::Levels;}
-        else if(selection==3){screen=FrontScreen::Stub;message="USE THE QUEST MENU TO CLOSE THE APP";}
+        else if(selection==4){levels::OpenLevelSelect(*this);break;}
+        else if(selection==2){
+            levels::RefreshLevelUnlocks(*this);const auto& u=level_ui.unlocks;
+            practice_unlocked=u.unlock_all||(u.completed&(1U<<kBroomstickTrainingMapId))!=0;
+            screen=FrontScreen::Quidditch;
+        }
+        else if(selection==3){screen=FrontScreen::Stub;message=kCloseAppHelp;}
         else{screen=FrontScreen::Stub;message="NOT AVAILABLE IN THIS BUILD";}
         selection=0;break;
-    case FrontScreen::Levels:
-        if(selection>=kPlayableQuestMapCount){screen=FrontScreen::Main;selection=4;break;}
-        selected_map=kQuestMaps[selection].id;RefreshSlots();screen=FrontScreen::LevelSlots;selection=0;break;
+    case FrontScreen::Quidditch:
+        if(selection==0){if(practice_unlocked)return FrontAction::StartBroomPractice;}
+        else if(selection==2){screen=FrontScreen::Main;selection=2;}
+        break;
     case FrontScreen::LevelSlots:
-        if(selection==3){screen=FrontScreen::Levels;selection=selected_map;break;}
+        if(selection==3){levels::ReturnToLevelSelect(*this);break;}
         slot=selection;screen=FrontScreen::LevelStart;selection=1;break;
     case FrontScreen::LevelStart:
         if(selection==0)return FrontAction::StartSelectedLevel;
@@ -781,17 +1307,26 @@ FrontAction QuestFrontEnd::Input(float move_y,bool confirm,bool back,float move_
         if(selection==0)return FrontAction::NewGame;
         screen=FrontScreen::Slot;selection=0;break;
     case FrontScreen::Story:
+        if(story_interlude)return FrontAction::InterludeNext;
         page_time=10000;break; // explicit page skip, never skips by a held trigger
     case FrontScreen::Pause:
         if(selection==0){screen=paused;return FrontAction::Resume;}
         if(selection==1){screen=FrontScreen::Main;selection=0;return FrontAction::SaveMenu;}
         if(selection==2){screen=paused;return FrontAction::SkipScene;}
-        if(selection==3){screen=FrontScreen::Cards;selection=0;}
+        if(selection==3){ // FEFolioPage.ShowWindow: no card selected, the page number is kept
+            screen=FrontScreen::Cards;folio_selected=-1;
+            selection=card_page==kFolioHarryPage?cards::kFolioPageSize:0;
+        }
         else ToggleVrMenu();
         break;
     case FrontScreen::Cards:
-        if(selection==2){screen=FrontScreen::Pause;selection=3;}
-        else card_page=(card_page+(selection==0?1:6))%7;
+        if(selection==kFolioRows-1){screen=FrontScreen::Pause;selection=3;}
+        else if(selection>=cards::kFolioPageSize){
+            card_page=TurnFolioPage(card_page,selection==cards::kFolioPageSize);
+        }else{ // Notify(SmallCardBmp[i]): an empty frame shows the empty large card again
+            const unsigned index=card_page*cards::kFolioPageSize+selection;
+            folio_selected=index<cards::kCardCount&&(FolioMask()&(1U<<index))!=0?static_cast<int>(index):-1;
+        }
         break;
     case FrontScreen::Report:screen=FrontScreen::Pause;selection=4;break;
     case FrontScreen::Objective:BeginGame();return FrontAction::BeginLevel;
@@ -801,7 +1336,7 @@ FrontAction QuestFrontEnd::Input(float move_y,bool confirm,bool back,float move_
     return FrontAction::None;
 }
 FrontAction QuestFrontEnd::TickStory(float seconds,float duration){
-    if(screen!=FrontScreen::Story||!std::isfinite(seconds)||seconds<0)return FrontAction::None;
+    if(screen!=FrontScreen::Story||story_interlude||!std::isfinite(seconds)||seconds<0)return FrontAction::None;
     page_time+=seconds;
     if(page_time<duration+0.6F)return FrontAction::None;
     const auto previous=progress;const auto previous_page=page;
@@ -811,11 +1346,14 @@ FrontAction QuestFrontEnd::TickStory(float seconds,float duration){
     page_time=0;page_voice_started=false;return FrontAction::None;
 }
 std::string QuestFrontEnd::DrawKey()const{
+    if(screen==FrontScreen::Levels||screen==FrontScreen::LevelSummary)return levels::LevelScreensDrawKey(*this);
     std::string s=std::to_string(static_cast<int>(screen));
     if(screen==FrontScreen::Story)return s+"_"+std::to_string(page);
     if(screen==FrontScreen::Controls)return s+"_"+std::to_string(controls_page);
     s+="_"+std::to_string(selection);
-    if(screen==FrontScreen::Cards)s+="_"+std::to_string(card_page);
+    if(screen==FrontScreen::Cards)s+="_"+std::to_string(card_page)+(end_game_folio?end_game_secret_card?"es":"e":"");
+    if(screen==FrontScreen::Credits)s+="_"+std::to_string(static_cast<long>(credits_time*30)); // one key per scrolled pixel
+    if(screen==FrontScreen::Quidditch)s+=practice_unlocked?"U":"L";
     if(screen==FrontScreen::Slots)for(bool b:occupied)s+=b?"1":"0";
     if(screen==FrontScreen::Slot)s+="_"+std::to_string(slot)+(occupied[slot]?"1":"0");
     if(screen==FrontScreen::Pause)s+=(paused==FrontScreen::Story?std::string("S"):std::string("G"))+
@@ -837,6 +1375,15 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
                 float(ch%16*16+2)/256,float(ch/16*16+2)/256,5.0F/256,7.0F/256,assets.font,color});
             x+=6*scale;}
     };
+    if(screen==FrontScreen::Levels||screen==FrontScreen::LevelSummary)return levels::LevelScreensQuads(*this,include_report_values);
+    // FECreditsPage: the owned hpcredits.int roll at 30 px/s on black.
+    if(screen==FrontScreen::Credits){
+        if(!assets.credits.empty())return flow::CreditsQuads(assets,assets.credits,credits_time);
+        tile(0,0,640,480,assets.white,0x000000);
+        text("THE END",278,200,2.5F,0xffe164);
+        text("TRIGGER OR B: MAIN MENU",182,420,1.8F,0xd2beaa);
+        return out;
+    }
     if(screen==FrontScreen::Letter){
         tile(0,0,640,480,assets.white,0xb9d5e8);
         text("A LETTER FROM HERMIONE",74,66,2.2F,0x203040);
@@ -853,19 +1400,19 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
         tile(14,14,612,452,assets.white,0x26160a);
         text("HARRY POTTER VR",194,32,3,0xcd78ff);
         if(DemoNotice()){
-            const bool finished=screen==FrontScreen::DemoEnd;
+            const bool finished=screen==FrontScreen::ReleaseEnd;
             const bool challenge=assets.map_id==1;
             const bool flying=assets.map_id==kBroomstickTrainingMapId;
-            const std::string heading=!finished?"0.1.3 ALPHA - WELCOME":
+            const std::string heading=!finished?"VERSION "+std::string(kPlayerVersion)+" - WELCOME":
                 (flying?"BROOMSTICK TRAINING COMPLETE":challenge?"FLIPENDO CHALLENGE COMPLETE":"THANK YOU FOR PLAYING!");
             text(heading,320-float(heading.size())*6,78,2,0xffe164);
             if(finished){
-                text(challenge||flying?"THE NEXT MAP IS NOT AVAILABLE YET.":"THIS IS THE END OF THE DEMO FOR NOW.",62,134,2,0xffffff);
+                text(challenge||flying?"THE NEXT MAP IS NOT AVAILABLE YET.":"THIS BUILD ENDS HERE.",62,134,2,0xffffff);
                 text(challenge||flying?"MORE STORY CONTENT IS IN DEVELOPMENT.":"DEVELOPMENT IS IN PROGRESS.",62,173,2,0xffffff);
                 text("WE WOULD LOVE TO HEAR YOUR FEEDBACK.",62,209,2,0xffffff);
                 text("THANKS FOR TRYING HARRY POTTER VR!",62,245,2,0xffffff);
             }else{
-                const std::array lines{"VERY EARLY ALPHA - EXPECT BUGS.","NOW TESTING ALOHOMORA AND WINGARDIUM.",
+                const std::array lines{"THE WHOLE STORY IS HERE: ALL 30 LEVELS.","IT IS STILL IN DEVELOPMENT - EXPECT BUGS.",
                     "VOICE CASTING IS EXPERIMENTAL.","IT HAS ONLY BEEN TESTED BY THE AUTHOR.",
                     "IT MAY NOT RECOGNIZE EVERY PLAYER", "OR ACCENT. PLEASE SEND YOUR FEEDBACK.",
                     "FOLLOW DEVELOPMENT NEWS ON DISCORD."};
@@ -889,7 +1436,7 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
             const std::array<std::array<const char*,8>,kControlsPageCount> pages{{
                 {{"MOVE - LEFT STICK","TURN - RIGHT STICK; SNAP / SMOOTH IN VR MENU","JUMP - A",
                   "SPRINT - CLICK LEFT STICK WHILE MOVING","PAUSE / BACK - B",
-                  "VR MENU - HOLD BOTH GRIPS + LEFT MENU","RECENTER - CLICK BOTH STICKS TOGETHER",
+                  kVrMenuChordHelp,"RECENTER - CLICK BOTH STICKS TOGETHER",
                   "RELEASE BOTH STICKS BEFORE RECENTERING AGAIN"}},
                 {{"SELECT CLASSIC IN VR SETTINGS.","HOLD THE RIGHT TRIGGER TO AIM.",
                   "POINT AT AN OBJECT'S FLIPENDO SYMBOL.","THE FLIPENDO SYMBOL LIGHTS UP.",
@@ -900,8 +1447,8 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
                   "VISIBLE GESTURE SHOWS YOUR DRAWN LINE.","GESTURE HIDES THE LINE - SAME CONTROLS.",
                   "IN GAMEPLAY, ROTATION IS FLEXIBLE.","IN LESSONS, FOLLOW THE SHOWN PATTERN."}},
                 {{"TURN ON VOICE CAST IN VR SETTINGS.","HOLD THE RIGHT TRIGGER.",
-                  "AIM AT A FLIPENDO SYMBOL TO LOCK ON.","SAY FLIPENDO TO CAST.",
-                  "KEEP HOLDING TO CAST AGAIN BY VOICE.","PAUSE BRIEFLY BETWEEN SPOKEN CASTS.",
+                  "AIM AT A SPELL SYMBOL TO LOCK ON.","SAY ITS SPELL: FLIPENDO, ALOHOMORA,",
+                  "WINGARDIUM LEVIOSA, INCENDIO OR LUMOS.","KEEP HOLDING AND PAUSE TO CAST AGAIN.",
                   "EXPERIMENTAL - ONLY TESTED BY THE AUTHOR.","MAY NOT RECOGNIZE EVERY VOICE OR ACCENT."}},
                 {{"LEFT STICK - FLY FORWARD / BACK / SIDEWAYS.","RIGHT STICK LEFT / RIGHT - TURN.",
                   "RIGHT STICK UP / DOWN - ASCEND / DESCEND.","RELEASE THE LEFT STICK TO BRAKE.",
@@ -910,20 +1457,20 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
                 {{"COMPLETE THE LESSON TO LEARN EACH CHARM.","HOLD RIGHT TRIGGER AND AIM AT THE SYMBOL.",
                   "LOCKS USE ALOHOMORA; BLOCKS USE WINGARDIUM.","CLASSIC: RELEASE TO CAST THE SELECTED CHARM.",
                   "GESTURE: DRAW ITS PATTERN, THEN RELEASE.","AFTER LIFTING A BLOCK, HOLD RIGHT TRIGGER.",
-                  "MOVE THE WAND TO GUIDE IT ONTO A PLATE.","RELEASE TO DROP. VOICE CAST IS FLIPENDO ONLY."}}
+                  "MOVE THE WAND TO GUIDE IT ONTO A PLATE.","RELEASE TO DROP. VOICE CAST KNOWS CHARMS TOO."}}
             }};
             for(unsigned i=0;i<pages[help_page].size();++i)text(pages[help_page][i],62,151+28*float(i),1.8F,0xffffff);
             text("PAGE "+std::to_string(help_page+1)+" / "+std::to_string(kControlsPageCount),260,389,2,0xffe164);
             text("STICK: CHANGE PAGE   TRIGGER: NEXT",62,421,1.65F,0xd2beaa);
-            text("B: VR SETTINGS   BOTH GRIPS + MENU: CLOSE",62,446,1.65F,0xd2beaa);
+            text("B: VR SETTINGS   " kVrMenuChordShort ": CLOSE",62,446,1.65F,0xd2beaa);
             return out;
         }
         text(screen==FrontScreen::Debug?"PERFORMANCE DEBUGGER":"VR SETTINGS",screen==FrontScreen::Debug?194.0F:254.0F,78,2,0xffe164);
         if(screen==FrontScreen::Debug){
             text("LIVE FRAME TIMINGS / DEVICE COUNTERS",110,108,2,0xd2beaa);
-            text(debug_pinned?"BOTH GRIPS + MENU: HIDE / SETTINGS":"TRIGGER: PIN + PLAY    B: BACK TO SETTINGS",65,438,1.8F,0xd2beaa);
+            text(debug_pinned?kVrMenuChordShort ": HIDE / SETTINGS":"TRIGGER: PIN + PLAY    B: BACK TO SETTINGS",65,438,1.8F,0xd2beaa);
         }else{
-            const std::array<std::string,kVrMenuRowCount> rows{"RENDER SCALE","SSR - WOOD FLOORS","PERFORMANCE DEBUGGER","LESSON DIFFICULTY","CUTSCENE CAMERA","SPELL CASTING","REFRESH RATE","VOICE CAST","VOICE HINTS","TURNING","TURN SPEED","CONTROLS","GPU BOOST","RETURN"};
+            const std::array<std::string,kVrMenuRowCount> rows{"RENDER SCALE","SSR - WOOD FLOORS","PERFORMANCE DEBUGGER","LESSON DIFFICULTY","CUTSCENE CAMERA","SPELL CASTING","REFRESH RATE","VOICE CAST","VOICE HINTS","TURNING","TURN SPEED","CONTROLS","GPU BOOST","SUBTITLES","RETURN"};
             for(unsigned i=0;i<kVrMenuRowCount;++i){
                 const float y=VrMenuRowY(i);
                 if(selection==i)tile(42,y-3,556,20,assets.white,0x875f19);
@@ -935,7 +1482,7 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
             text(vr.voice_cast?"ON":"OFF",443,VrMenuRowY(7),2.1F,0xffffff);
             text(vr.voice_hints?"ON":"OFF",443,VrMenuRowY(8),2.1F,0xffffff);
             text("STICK: SELECT / ADJUST    TRIGGER: OPEN",72,393,1.8F,0xd2beaa);
-            text("BOTH GRIPS + MENU: CLOSE    B: BACK",82,426,1.8F,0xd2beaa);
+            text(kVrMenuChordShort ": CLOSE    B: BACK",82,426,1.8F,0xd2beaa);
             const char* hint=selection==3?(vr.relaxed_lesson?"RELAXED: WIDE TOLERANCE, NO TIMER":"ORIGINAL: 12S, 50 / 65 / 80 / 95%"):
                 selection==4?"SWITCHES LIVE - HEAD MOVEMENT STAYS FREE":
                 selection==5?(vr.casting_mode==CastingMode::VisibleGesture?"DRAW YOUR GESTURE - WAND TRACE VISIBLE":
@@ -947,6 +1494,7 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
                 selection==kVrTurnSpeedRow?"SMOOTH TURN SPEED - DEGREES PER SECOND":
                 selection==kVrControlsRow?"MOVEMENT, RECENTERING AND ALL CASTING MODES":
                 selection==kVrGpuBoostRow?"HIGHER GPU POWER REQUEST - USES MORE BATTERY":
+                selection==kVrSubtitlesRow?"TEXT: UNVOICED LINES + PROMPTS / ALL: EVERY LINE":
                 "LIVE SETTINGS - 175% USES 3.06X BASE PIXELS";
             text(vr_save_failed?"SAVE FAILED - SETTINGS ARE TEMPORARY":hint,65,446,1.65F,0xd2beaa);
         }
@@ -954,7 +1502,14 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
     }
     const bool book=screen==FrontScreen::Pause||screen==FrontScreen::Cards||screen==FrontScreen::Report;
     const auto& bg=book?assets.book:(screen==FrontScreen::Main?assets.menu:assets.paper);
-    for(unsigned i=0;i<6;++i)tile(float(i%3*256),float(i/3*256),256,256,bg[i]);
+    if(screen==FrontScreen::Cards){ // FEBook.FolioBackground / FolioHarryBackground
+        const bool harry=card_page==kFolioHarryPage;
+        for(unsigned i=0;i<6;++i){
+            const float x=float(i%3*256),y=float(i/3*256),h=i<3?256.F:224.F;
+            if(i%3==2)out.push_back({x,y,128,h,harry?0.5F:0.F,0,0.5F,h/256,assets.folio_back[i],0xffffff});
+            else tile(x,y,256,256,harry?assets.folio_harry[i]:assets.folio_back[i]);
+        }
+    }else for(unsigned i=0;i<6;++i)tile(float(i%3*256),float(i/3*256),256,256,bg[i]);
     if(book){
         if(screen!=FrontScreen::Cards)for(unsigned i=0;i<6;++i)tile(float(i%3*256),float(i/3*256),256,256,assets.report[i]);
         if(screen==FrontScreen::Cards)for(unsigned i=0;i<3;++i)tile(8,float(80+i*72),32,64,assets.tabs[i]);
@@ -989,36 +1544,47 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
         return out;
     }
     if(screen==FrontScreen::Cards){
-        text("WIZARD CARDS",244,14,2,0x302820);
-        const auto mask=progress.earned_cards|(progress.card_taken?1U:0U);
-        for(unsigned local=0;local<4;++local){
-            const unsigned index=card_page*4+local;if(index>=25)break;
-            tile(148+float(local%2)*204,46+float(local/2)*155,128,128,assets.missing_small);
-            if(include_report_values&&(mask&(1U<<index))!=0){
-                const auto quads=FolioCardQuads(index);out.insert(out.end(),quads.begin(),quads.end());
-            }
+        // FEFolioPage: small cards at both sides of the large one, biography under it.
+        const bool harry=card_page==kFolioHarryPage;
+        text("FOLIO MAGI",263,14,1.9F,0x640550); // hpmenu report_buttons_01, PurpleColour
+        for(unsigned local=0;local<cards::kFolioPageSize&&!harry;++local){
+            const auto at=kFolioSmallCards[local];
+            if(!end_game_folio&&selection==local)tile(at[0]-7,at[1]-7,142,142,assets.missing_big,0x30d8ff);
+            tile(at[0],at[1],128,128,assets.missing_big);
         }
-        text("CARDS "+std::to_string(card_page*4+1)+" - "+std::to_string(std::min(25U,card_page*4+4)),239,358,1.5F,0xc7eaff);
-        tile(80,400,64,40,assets.arrow_left);tile(485,400,64,40,assets.arrow_right);
+        tile(kFolioLargeCard[0],kFolioLargeCard[1],256,256,assets.missing_big);
+        if(card_page>0)tile(80,400,64,40,assets.arrow_left,end_game_folio||selection!=5?0xffffff:0x30d8ff);
+        if(!harry)tile(485,400,64,40,assets.arrow_right,end_game_folio||selection!=4?0xffffff:0x30d8ff);
         const std::array<std::string,3> actions{"NEXT PAGE","PREVIOUS PAGE","BACK TO BOOK"};
-        text(actions[selection],210,415,1.8F,0xc7eaff);
-        text(std::to_string(card_page+1)+" / 7",294,387,1.7F,0xc7eaff);
-        text("STICK: PAGE / SELECT   TRIGGER: CONFIRM   B: BACK",41,459,1.5F,0xc7eaff);
+        if(!end_game_folio&&selection>=cards::kFolioPageSize){
+            const auto& action=actions[std::min(selection-cards::kFolioPageSize,2U)];
+            text(action,316-float(action.size())*4.2F,296,1.4F,0x30d8ff);
+        }
+        text(std::to_string(card_page+1)+" / "+std::to_string(cards::kFolioPageCount),291,440,1.5F,0xb40aa0); // purpleBright
+        if(include_report_values)for(const auto& key:FolioOverlayKeys())for(const auto& [name,quads]:FolioBakes())
+            if(name==key)out.insert(out.end(),quads.begin(),quads.end());
+        if(end_game_folio){  // FEBook.EndGame folio
+            if(end_game_secret_card)text("ALL CARDS FOUND!",226,30,1.6F,0xffe164);
+            text("THE END - STICK: PAGE   TRIGGER OR B: CREDITS",56,459,1.5F,0xffe164);
+            return out;
+        }
+        text("STICK: PAGE / CARD   TRIGGER: SHOW CARD   B: BACK",50,459,1.5F,0xc7eaff);
         return out;
     }
     if(screen==FrontScreen::Story){
         const auto& p=assets.story.at(page);
-        for(unsigned i=0;i<4;++i)tile(92+float(i%2*256),42+float(i/2*256),256,256,p.tiles[i]);
+        for(unsigned i=0;i<4;++i)if(p.tiles[i]!=flow::kMissingStoryTile)tile(92+float(i%2*256),42+float(i/2*256),256,256,p.tiles[i]);
         tile(89,373,470,76,assets.white,0xcfe2e8);
         std::istringstream words(p.subtitle);std::string word,line;float y=379;
         while(words>>word){if(line.size()+word.size()+1>58){text(line,100,y,1.25F,0x302820);line.clear();y+=11;}
             if(!line.empty())line+=' ';line+=word;}
         text(line,100,y,1.25F,0x302820);
         text("TRIGGER: NEXT PAGE   B: PAUSE / SKIP STORY",86,457,1.4F,0xffffff);
-        text(std::to_string(page+1)+" / 14",538,12,1.5F,0xffffff);
+        text(std::to_string(page+1)+" / "+std::to_string(assets.story.size()),538,12,1.5F,0xffffff);
         return out;
     }
     if(screen==FrontScreen::Objective){
+        if(assets.level_objective.empty())return {}; // nothing to show, see Input()
         tile(38,87,564,301,assets.white,0x26160a);
         text("LEVEL OBJECTIVE",230,108,2,0xffffff);
         std::istringstream words(assets.level_objective);std::string word,line;float y=181;
@@ -1044,10 +1610,8 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
     std::vector<std::string> labels;std::string title;
     switch(screen){
     case FrontScreen::Main:title="MAIN MENU";labels={"START GAME","OPTIONS","QUIDDITCH","EXIT"};break;
-    case FrontScreen::Levels:
-        title="START LEVEL FROM THE BEGINNING";
-        for(unsigned i=0;i<kPlayableQuestMapCount;++i)labels.emplace_back(kQuestMaps[i].menu_title);
-        labels.emplace_back("BACK");break;
+    case FrontScreen::Quidditch:title="QUIDDITCH";
+        labels={practice_unlocked?"BROOMSTICK PRACTICE":"BROOM PRACTICE (LOCKED)","LEAGUE - NOT IN THIS BUILD","BACK"};break;
     case FrontScreen::LevelSlots:title="CHOOSE SAVE SLOT FOR THIS RUN";labels={"GAME 1","GAME 2","GAME 3","BACK"};break;
     case FrontScreen::LevelStart:title="REPLACE SELECTED SLOT WITH A NEW RUN?";labels={"YES - START LEVEL","NO - KEEP SAVE"};break;
     case FrontScreen::Slots:title="SELECT A GAME";
@@ -1115,10 +1679,10 @@ unsigned QuestFrontEnd::ReportValue(unsigned field)const{
         return total-std::min(total,progress.spent_beans);
     }
     if(field==1){
-        auto cards=progress.earned_cards;
-        if(progress.card_taken)cards|=1U;
-        if(progress.map_id==kBroomstickTrainingMapId&&std::binary_search(progress.collected_beans.begin(),progress.collected_beans.end(),265))cards|=2U;
-        return static_cast<unsigned>(std::popcount(cards&0x1ffffffU));
+        auto held=progress.earned_cards;
+        if(progress.card_taken)held|=cards::SlotMask(101);
+        if(progress.map_id==kBroomstickTrainingMapId&&std::binary_search(progress.collected_beans.begin(),progress.collected_beans.end(),265))held|=cards::SlotMask(1);
+        return cards::CollectedCount(held);
     }
     if(field==2)return progress.house_points[3];
     if(field<7)return progress.house_points[field-3];
@@ -1145,19 +1709,56 @@ std::vector<FrontQuad> QuestFrontEnd::ReportSandQuads(unsigned fill_pixels,unsig
         float(art.x)/256,float(art.y+skip)/256,float(art.width)/256,float(bottom-top)/256,art.texture,0xffffff}};
 }
 std::vector<FrontQuad> QuestFrontEnd::FolioCardQuads(unsigned card_index)const{
-    if(card_index>=campaign::kCardIds.size())return {};
-    constexpr std::array<const char*,25> names{"DUMBLEDORE","MERLIN","TILLY TOKE","BURDOCK","ADALBERT","URIC","DERWENT","CORNELIUS",
-        "NEWT","EDGAR","BOWMAN","GODRIC","MORGAN","BERTIE BOTT","SALAZAR","CASSANDRA","IGNATIA","GIFFORD","ELLADORA","HENGIST",
-        "HELGA","ROWENA","RODERIC","HERPO","HARRY POTTER"};
-    const unsigned local=card_index%4;
-    const float x=148+float(local%2)*204,y=46+float(local/2)*155;
-    std::vector<FrontQuad> quads{{x,y,128,128,float(local%2)*0.5F,float(local/2)*0.5F,0.5F,0.5F,assets.card_atlas[card_index/4],0xffffff}};
-    const std::string label=names[card_index];float cursor=x+64-float(label.size())*3.6F;
-    for(unsigned char ch:label){
-        if(ch!=' ')quads.push_back({cursor,y+128,6,8.4F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,5.0F/256,7.0F/256,assets.font,0xc7eaff});
-        cursor+=7.2F;
+    if(card_index>=cards::kHarryCardSlot)return {}; // DisplayHarryPage has no small cards
+    const auto at=kFolioSmallCards[card_index%cards::kFolioPageSize];
+    return {{at[0],at[1],128,128,0,0,1,1,assets.card_big[card_index],0xffffff}};
+}
+namespace {
+// WizardDescription: UWindowWrappedTextArea(211,315,210,150), black.
+void AppendFolioText(std::vector<FrontQuad>& out,std::string_view text,std::uint32_t font){
+    constexpr float scale=1.2F,left=208,width=216,line=11.5F;
+    constexpr auto columns=static_cast<std::size_t>(width/(6*scale));
+    float y=313;
+    for(const auto& row:flow::WrapGlyphText(text,columns)){
+        float x=left;
+        for(const unsigned char ch:row){
+            if(ch!=' '&&ch<128)out.push_back({x,y,5*scale,7*scale,float(ch%16*16+2)/256,float(ch/16*16+2)/256,5.0F/256,7.0F/256,font,0x000000});
+            x+=6*scale;
+        }
+        y+=line;
     }
-    return quads;
+}
+} // namespace
+std::vector<FrontQuad> QuestFrontEnd::FolioLargeQuads(unsigned card_index)const{
+    if(card_index>=cards::kCardCount)return {};
+    std::vector<FrontQuad> out{{kFolioLargeCard[0],kFolioLargeCard[1],256,256,0,0,1,1,assets.card_big[card_index],0xffffff}};
+    AppendFolioText(out,assets.card_bio[card_index],assets.font);return out;
+}
+std::vector<FrontQuad> QuestFrontEnd::FolioObjectiveQuads()const{
+    std::vector<FrontQuad> out;AppendFolioText(out,assets.harry_card_objective,assets.font);return out;
+}
+std::uint32_t QuestFrontEnd::FolioMask()const{return progress.earned_cards|(progress.card_taken?cards::SlotMask(101):0U);}
+std::vector<std::string> QuestFrontEnd::FolioOverlayKeys()const{
+    std::vector<std::string> keys;const auto mask=FolioMask();
+    if(card_page==kFolioHarryPage){ // DisplayHarryPage
+        keys.push_back((mask&(1U<<cards::kHarryCardSlot))!=0?"folio_large_"+std::to_string(cards::kHarryCardSlot):std::string("folio_objective"));
+        return keys;
+    }
+    for(unsigned local=0;local<cards::kFolioPageSize;++local){
+        const unsigned index=card_page*cards::kFolioPageSize+local;
+        if((mask&(1U<<index))!=0)keys.push_back("folio_card_"+std::to_string(index));
+    }
+    if(folio_selected>=0)keys.push_back("folio_large_"+std::to_string(folio_selected));
+    return keys;
+}
+std::vector<std::pair<std::string,std::vector<FrontQuad>>> QuestFrontEnd::FolioBakes()const{
+    std::vector<std::pair<std::string,std::vector<FrontQuad>>> out;
+    for(unsigned card=0;card<cards::kCardCount;++card){
+        if(card<cards::kHarryCardSlot)out.emplace_back("folio_card_"+std::to_string(card),FolioCardQuads(card));
+        out.emplace_back("folio_large_"+std::to_string(card),FolioLargeQuads(card));
+    }
+    out.emplace_back("folio_objective",FolioObjectiveQuads());
+    return out;
 }
 std::vector<FrontQuad> QuestFrontEnd::BeanCounterQuads(unsigned count)const{
     std::vector<FrontQuad> out;float x=55;
@@ -1187,11 +1788,42 @@ std::vector<FrontQuad> QuestFrontEnd::PeevesHealthQuads(unsigned hits_left,bool 
     return {{8,316,256,256,0,0,1,1,assets.boss_empty,0xffffff},
             {8,316,width,256,0,0,width/256.F,1,assets.peeves_health,0xffffff}};
 }
+// Canvas.DrawIcon(KeyBar) at (8,SizeY-156) = (8,324) on the 640x480 HUD
+// canvas (8 px lower than the boss bars, which DrawEnemyHealth puts at
+// SizeY-VSize/2-36 = 316), then TimerBarEmpty from 97+f*(USize-97). Retail's
+// DrawTile width runs 97 px past the icon; the overlay is clipped to the 256-px bar here.
+std::vector<FrontQuad> QuestFrontEnd::KeyBarQuads(unsigned percent)const{
+    if(!assets.has_key_bar)return {};
+    const float x=flykeys::KeyBarFillX(percent),w=float(flykeys::kKeyBarPixels)-x,y=flykeys::kKeyBarTop;
+    std::vector<FrontQuad> out{{8,y,256,256,0,0,1,1,assets.key_bar,0xffffff}};
+    if(w>0)out.push_back({8+x,y,w,256,x/256.F,0,w/256.F,1,assets.key_bar_empty,0xffffff});
+    return out;
+}
 std::vector<FrontQuad> QuestFrontEnd::MalfoyHealthQuads(unsigned hits_left,bool active)const{
     if(!active||!assets.has_boss_art)return {};
     const float width=97.F+159.F*float(std::min(hits_left,3U))/3.F;
     return {{8,316,256,256,0,0,1,1,assets.boss_empty,0xffffff},
             {8,316,width,256,0,0,width/256.F,1,assets.malfoy_health,0xffffff}};
+}
+// DrawFluffyEnemyHealth on the 640x480 HUD: Border 8, Oy = SizeY - VSize/2 - 36; bar 0 at
+// Border, bar 1 centred, bar 2 at SizeX - Border - USize. EnemyBarEmpty (256x256) is fitted so its
+// opaque band sits behind the bar's band (drawn at its native size it would fall below the screen).
+namespace {
+float FluffyBarX(unsigned bar,float size){return bar==0?8.F:bar==1?320.F-size/2:640.F-8.F-size;}
+}
+std::vector<FrontQuad> QuestFrontEnd::FluffyBarEmptyQuads(unsigned bar)const{
+    if(!assets.has_fluffy_art||bar>2)return {};
+    const float size=assets.fluffy_bar_size,y=480.F-size/2-36.F;
+    const float top=y+assets.fluffy_band[0]*size,bottom=y+assets.fluffy_band[1]*size;
+    const float span=assets.boss_empty_band[1]-assets.boss_empty_band[0];
+    const float h=span>0?(bottom-top)/span:size;
+    return {{FluffyBarX(bar,size),top-assets.boss_empty_band[0]*h,size,h,0,0,1,1,assets.boss_empty,0xffffff}};
+}
+std::vector<FrontQuad> QuestFrontEnd::FluffyBarQuads(unsigned bar,unsigned fill_pixels,bool asleep)const{
+    if(!assets.has_fluffy_art||bar>2)return {};
+    const float size=assets.fluffy_bar_size;
+    const float w=float(std::min(fill_pixels,FluffyBarPixelSpan(size))+kFluffyBarHeadWidth);
+    return {{FluffyBarX(bar,size),480.F-size/2-36.F,w,size,0,0,w/size,1,asleep?assets.fluffy_asleep:assets.fluffy_awake,0xffffff}};
 }
 namespace {
 void BroomHudText(std::vector<FrontQuad>& out,std::uint32_t font,std::string_view text,float x,float y,float scale){
@@ -1205,25 +1837,34 @@ void BroomHudText(std::vector<FrontQuad>& out,std::uint32_t font,std::string_vie
     }
 }
 }
-std::vector<FrontQuad> QuestFrontEnd::BroomLabelQuads()const{
-    std::vector<FrontQuad> out;
-    constexpr float y=375,scale=1.6F;
-    BroomHudText(out,assets.font,"HOOPS",55,y,scale);
-    BroomHudText(out,assets.font,"/82",142,y,scale);
-    BroomHudText(out,assets.font,"TIME",225,y,scale);
-    BroomHudText(out,assets.font,"STAGE",370,y,scale);
-    BroomHudText(out,assets.font,"/5",444,y,scale);
-    BroomHudText(out,assets.font,"LEFT STICK: FLY   RIGHT STICK: TURN / HEIGHT",55,396,1.25F);
-    return out;
-}
-std::vector<FrontQuad> QuestFrontEnd::BroomNumberQuads(unsigned value,unsigned field)const{
-    if(field>2)return {};
-    const unsigned bounded=field==0?std::min(value,82U):field==1?std::min(value,180U):std::clamp(value,1U,5U);
-    constexpr std::array<float,3> right{139.2F,308.8F,441.6F};
-    constexpr float scale=1.6F;
-    const auto number=std::to_string(bounded);
-    std::vector<FrontQuad> out;
-    BroomHudText(out,assets.font,number,right[field]-float(number.size())*6*scale,375,scale);
+// Retail level HUD pieces on the 640x480 canvas. Keys: hoop_bar_<percent>,
+// hoop_count_<hits>, timer_bar_<px>, catch_bar, catch_hand_<i>, catch_target_<pos>,
+// boss_bar_<px>, seed_count_<n>.
+std::vector<std::pair<std::string,std::vector<FrontQuad>>> QuestFrontEnd::LevelHudBakes()const{
+    std::vector<std::pair<std::string,std::vector<FrontQuad>>> out;const auto& a=assets;const auto& h=a.hud;
+    const auto id=[](const char* name,unsigned value){return name+std::to_string(value);};
+    // DrawEnemyHealth / DrawCountdown crop the 256-px bar at 97 + f*159: the portrait stays.
+    const auto cropped=[](std::uint32_t art,float x,float y,unsigned px){return FrontQuad{x,y,97+float(px),256,0,0,(97+float(px))/256,1,art,0xffffff};};
+    if(a.has_key_bar)for(unsigned percent=0;percent<=100;++percent)out.emplace_back(id("hoop_bar_",percent),KeyBarQuads(percent));
+    if(h.has_timer){
+        // DrawHoops: "n/max" in the HoopTimer window, at (8+94,324+100), two digits at 8+85.
+        for(unsigned hits=0;hits<=kBroomHudHoops;++hits){
+            std::vector<FrontQuad> text;BroomHudText(text,a.font,std::to_string(hits)+"/"+std::to_string(kBroomHudHoops),hits<10?102.F:93.F,424,1.5F);
+            out.emplace_back(id("hoop_count_",hits),std::move(text));
+        }
+        // DrawCountdown: (SizeX-256-8, SizeY-160).
+        for(unsigned px=0;px<=kHudBarPixels;++px)out.emplace_back(id("timer_bar_",px),
+            std::vector<FrontQuad>{{376,320,256,256,0,0,1,1,a.key_bar_empty,0xffffff},cropped(h.timer_full,376,320,px)});
+    }
+    if(h.has_catch){
+        // baseQHudGame.Paint: xpos = 320-128, ypos = 480-64; the hand at (xpos-92, ypos-11).
+        out.emplace_back("catch_bar",std::vector<FrontQuad>{{192,416,256,256,0,0,1,1,h.hand_bar,0xffffff},{448,416,64,64,0,0,1,1,h.bar_tip,0xffffff}});
+        for(unsigned i=0;i<4;++i)out.emplace_back(id("catch_hand_",i),std::vector<FrontQuad>{{100,405,128,128,0,0,1,1,h.hands[i],0xffffff}});
+        for(unsigned at=0;at<256;++at)out.emplace_back(id("catch_target_",at),std::vector<FrontQuad>{{128+float(at),416,64,64,0,0,1,1,h.catch_target,0xffffff}});
+    }
+    if(h.has_boss)for(unsigned px=0;px<=kHudBarPixels;++px)out.emplace_back(id("boss_bar_",px),
+        std::vector<FrontQuad>{{8,316,256,256,0,0,1,1,a.boss_empty,0xffffff},cropped(h.boss_bar,8,316,px)});
+    if(h.has_seed)for(unsigned n=0;n<100;++n)out.emplace_back(id("seed_count_",n),PlaqueCounterQuads(h.seed_icon,160,n));
     return out;
 }
 std::vector<FrontQuad> QuestFrontEnd::VrValueQuads(int value,bool scale)const{
@@ -1249,6 +1890,15 @@ std::vector<FrontQuad> QuestFrontEnd::VrGpuBoostQuads(bool enabled)const{
     }
     return result;
 }
+// Live value of the SUBTITLES row, baked once per setting.
+std::vector<FrontQuad> QuestFrontEnd::VrSubtitleQuads(int setting)const{
+    std::vector<FrontQuad> result;float x=443;
+    for(unsigned char ch:std::string(subtitles::SettingLabel(setting))){
+        if(ch!=' ')result.push_back({x,VrMenuRowY(kVrSubtitlesRow),8.25F,11.55F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,11.0F/256,14.0F/256,assets.font,0xffffff});
+        x+=8.25F;
+    }
+    return result;
+}
 std::vector<FrontQuad> QuestFrontEnd::VrTurningQuads(bool smooth)const{
     std::vector<FrontQuad> out;float x=443;
     for(unsigned char ch:smooth?std::string("SMOOTH"):std::string("SNAP")){
@@ -1267,17 +1917,17 @@ std::vector<FrontQuad> QuestFrontEnd::VrTurnSpeedQuads(int degrees)const{
 }
 std::vector<FrontQuad> QuestFrontEnd::VrVoiceStatusQuads(unsigned status)const{
     const char* labels[]{"VOICE OFF","MIC PERMISSION REQUIRED","LOADING VOICE MODEL","VOICE READY - AIM AND HOLD",
-        "LISTENING FOR FLIPENDO","WAITING TO LISTEN AGAIN","VOICE MODEL UNAVAILABLE","MIC RETRYING AUTOMATICALLY"};
+        "LISTENING FOR A SPELL","WAITING TO LISTEN AGAIN","VOICE MODEL UNAVAILABLE","MIC RETRYING AUTOMATICALLY"};
     std::vector<FrontQuad> out;float x=145;
     for(unsigned char ch:std::string(labels[std::min(status,7U)])){
         if(ch!=' ')out.push_back({x,408,7.5F,10.5F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,5.0F/256,7.0F/256,assets.font,0xffffff});
         x+=9;
     }return out;
 }
-std::vector<FrontQuad> QuestFrontEnd::VoiceAimQuads(unsigned status,bool alohomora)const{
+std::vector<FrontQuad> QuestFrontEnd::VoiceAimQuads(unsigned status,std::string_view word)const{
     const char* labels[]{"","ALLOW MICROPHONE","PREPARING VOICE","PLEASE WAIT",
-        "SAY FLIPENDO","WAIT...","VOICE UNAVAILABLE","MIC RETRYING"};
-    const std::string label=status==4&&alohomora?"SAY ALOHOMORA":labels[std::min(status,7U)];
+        "","WAIT...","VOICE UNAVAILABLE","MIC RETRYING"};
+    const std::string label=status==4?"SAY "+std::string(word):labels[std::min(status,7U)];
     std::vector<FrontQuad> out;float x=320-float(label.size())*4.5F;
     for(unsigned char ch:label){
         if(ch!=' ')out.push_back({x,235,7.5F,10.5F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,
@@ -1309,16 +1959,17 @@ std::vector<FrontQuad> QuestFrontEnd::HousePointQuads(int digit,unsigned place,u
     return {{315+float(digits-1)*5.5F-float(place)*11,88,10,14,float(ch%16*16+2)/256,float(ch/16*16+2)/256,
         5.0F/256,7.0F/256,assets.font,0x151515}};
 }
-std::vector<FrontQuad> QuestFrontEnd::StarPickupQuads(unsigned count)const{
-    std::vector<FrontQuad> out{{256,12,128,128,0,0,1,1,assets.bean_counter,0xffffff},
-        {288,32,64,64,0,0,1,1,assets.star_icon,0xffffff}};
-    const auto number=std::to_string(count);float x=320-float(number.size())*6;
+// baseHudItem.Paint: the icon carries its own plaque and the count is black on it
+// (StarHudItem at SizeX/2, SeedHudItem at SizeX/4). Same height as the bean counter.
+std::vector<FrontQuad> QuestFrontEnd::PlaqueCounterQuads(std::uint32_t icon,float x,unsigned count)const{
+    std::vector<FrontQuad> out{{x,20,128,128,0,0,1,1,icon,0xffffff}};
+    const auto number=std::to_string(std::min(count,99U));float at=x+63-float(number.size())*5.5F;
     for(unsigned char ch:number){
-        out.push_back({x,124,10,14,float(ch%16*16+2)/256,float(ch/16*16+2)/256,
-            5.0F/256,7.0F/256,assets.font,0xffffff});x+=12;
+        out.push_back({at,97,10,14,float(ch%16*16+2)/256,float(ch/16*16+2)/256,5.0F/256,7.0F/256,assets.font,0x151515});at+=11;
     }
     return out;
 }
+std::vector<FrontQuad> QuestFrontEnd::StarPickupQuads(unsigned count)const{return PlaqueCounterQuads(assets.star_icon,320,count);}
 std::vector<FrontQuad> QuestFrontEnd::LessonQuads(unsigned passes,bool ready)const{
     std::vector<FrontQuad> out;
     const std::string label="FLIPENDO: "+std::to_string(std::min(4U,passes))+" / 4";
@@ -1335,6 +1986,20 @@ std::vector<FrontQuad> QuestFrontEnd::LessonQuads(unsigned passes,bool ready)con
         }
     };
     text(label,396);text(instruction,415);return out;
+}
+// QuidHud basewarning popup: one line centred above the bean counter.
+std::vector<FrontQuad> QuestFrontEnd::PopupQuads(std::string_view line)const{
+    std::vector<FrontQuad> out;constexpr float scale=1.8F,advance=6*scale;
+    float x=320-float(line.size())*advance/2;
+    for(unsigned char ch:line){
+        if(ch>32&&ch<127){
+            const float u=float(ch%16*16+2)/256,v=float(ch/16*16+2)/256;
+            out.push_back({x+1.5F,301.5F,5*scale,7*scale,u,v,5.0F/256,7.0F/256,assets.font,0});
+            out.push_back({x,300,5*scale,7*scale,u,v,5.0F/256,7.0F/256,assets.font,0xffe060});
+        }
+        x+=advance;
+    }
+    return out;
 }
 std::vector<std::string> ErrorNoticeLines(std::string_view text){
     std::vector<std::string> lines{"ERROR - TAKE A PHOTO OF THIS AND SEND IT TO THE AUTHOR"};

@@ -1,5 +1,4 @@
 #include "hpvr/quest_gesture.h"
-#include "hpvr/quest_maps.h"
 #include "hpvr/hp1_gesture_c.h"
 
 #include <cstdlib>
@@ -67,6 +66,75 @@ std::vector<Point> MakeCoil(float turns,float inner_radius=.08F) {
         points.push_back({radius*std::cos(angle),radius*std::sin(angle)});
     }
     return points;
+}
+
+// Original synthetic flame: tails from just below the centre, a rounded base
+// and one tip; sharpness rises with exponent.
+std::vector<Point> MakeFlame(float sharpness,bool tails=true) {
+    std::vector<Point> points;
+    if(tails)points.insert(points.end(),{{-.05F,-.15F},{-.1F,-.6F}});
+    for(unsigned i=0;i<96;++i){
+        const float t=float(i)/95*2*std::numbers::pi_v<float>;
+        points.push_back({std::sin(t)*std::pow(std::abs(std::cos(t/2)),sharpness),-std::cos(t)});
+    }
+    if(tails)points.insert(points.end(),{{.1F,-.6F},{.05F,-.15F}});
+    return points;
+}
+
+void TestIncendioGameplayStructure() {
+    unsigned cases=0;
+    for(float sharpness:{.8F,1.F,1.4F})for(float aspect:{.7F,1.F,1.4F})
+        for(unsigned degrees=0;degrees<360;degrees+=15)for(bool backwards:{false,true})for(bool mirrored:{false,true}){
+            auto points=MakeFlame(sharpness);
+            for(auto& p:points)p[0]*=aspect*(mirrored?-1.F:1.F);
+            const auto drawn=Transform(points,float(degrees)*std::numbers::pi_v<float>/180,.25F,backwards);
+            const auto result=hpvr::quest::CompareGameplayIncendioShape(drawn);
+            if(!result.valid||result.score<.5F)std::cerr<<"incendio failure sharpness="<<sharpness<<" aspect="<<aspect<<" angle="<<degrees<<'\n';
+            Expect(result.valid&&result.score==1,"a flame with inner tails and one tip passes at any angle, aspect, direction or handedness");
+            ++cases;
+        }
+    std::vector<Point> line,circle,ellipse,figure_eight,zigzag,arc,circle_tails;
+    circle_tails.push_back({0,.05F});
+    for(unsigned i=0;i<128;++i){
+        const float t=float(i)/127,angle=t*2*std::numbers::pi_v<float>;
+        line.push_back({t,t});
+        circle.push_back({.5F*std::cos(angle),.5F*std::sin(angle)});
+        ellipse.push_back({.2F*std::cos(angle),.5F*std::sin(angle)});
+        figure_eight.push_back({.5F*std::cos(angle),.5F*std::sin(2*angle)});
+        zigzag.push_back({t,(i%16<8)?.4F:-.4F});
+        arc.push_back({.5F*std::cos(angle*.65F),.5F*std::sin(angle*.65F)});
+        circle_tails.push_back({.5F*std::cos(angle-std::numbers::pi_v<float>/2),.5F*std::sin(angle-std::numbers::pi_v<float>/2)});
+    }
+    circle_tails.push_back({.03F,.05F});
+    auto outline=MakeFlame(1.F,false),tiny=Transform(MakeFlame(1.F),0,.01F);
+    auto coil=MakeCoil(1.3F),repeated=MakeCoil(3.F);
+    for(const auto* wrong:{&line,&circle,&ellipse,&figure_eight,&zigzag,&arc,&circle_tails,&outline,&tiny,&coil,&repeated})
+        for(unsigned degrees=0;degrees<360;degrees+=15){
+            const auto drawn=Transform(*wrong,float(degrees)*std::numbers::pi_v<float>/180,.4F);
+            const auto result=hpvr::quest::CompareGameplayIncendioShape(drawn);
+            Expect(!result.valid||result.score<.5F,
+                "gameplay Incendio rejects lines circles a round loop with tails an outline without tails coils and jitter");
+        }
+    // The Flipendo curl and the flame are mutually exclusive in gameplay.
+    for(unsigned degrees=0;degrees<360;degrees+=30){
+        const auto flame=Transform(MakeFlame(1.F),float(degrees)*std::numbers::pi_v<float>/180,.4F);
+        const auto result=hpvr::quest::CompareGameplayGestureShape(flame,MakeCoil(1.3F));
+        Expect(!result.valid||result.score<.5F,"a flame never casts gameplay Flipendo");
+    }
+    std::uint32_t seed=0x1ce1d10;
+    for(unsigned trial=0;trial<512;++trial){
+        std::vector<Point> wrong;
+        for(unsigned i=0;i<16;++i){
+            seed=seed*1664525U+1013904223U;const float x=float(seed>>16)/65535;
+            seed=seed*1664525U+1013904223U;wrong.push_back({x,float(seed>>16)/65535});
+        }
+        const auto result=hpvr::quest::CompareGameplayIncendioShape(wrong);
+        Expect(!result.valid||result.score<.5F,"unrelated random strokes cannot pass gameplay Incendio");
+    }
+    auto invalid=MakeFlame(1.F);invalid[2][0]=std::numeric_limits<float>::quiet_NaN();
+    Expect(!hpvr::quest::CompareGameplayIncendioShape(invalid).valid&&!hpvr::quest::CompareGameplayIncendioShape({}).valid,
+           "gameplay Incendio rejects nonfinite and absent tracking");
+    std::cout<<"gameplay Incendio: "<<cases<<" flame variations plus "<<11*24+12+512<<" negatives\n";
 }
 
 void TestGameplayStructure(const std::vector<Point>& reference) {
@@ -281,6 +349,7 @@ int main() {
         Expect(hpvr::quest::CompareGameplayWingardiumShape(wrong).score==0,"V line partial W and M rejected");
     TestShapeMatcher();
     TestGameplayStructure(MakeCoil(1.3F));
+    TestIncendioGameplayStructure();
     TestNaturalStrokeVariants({{.10F,.90F},{.28F,.35F},{.65F,.10F},{.43F,.58F},{.80F,.35F},{.64F,.88F}},.0525F);
     hpvr::quest::QuestGesture gesture;
     Expect(!gesture.IsLoaded(), "fresh gesture must not claim a profile");
@@ -342,6 +411,77 @@ int main() {
         std::vector<std::int32_t> segments(HPVR_HP1_GESTURE_MAX_SEGMENTS);
         hpvr_hp1_spell_profile_report profile{};
         const std::filesystem::path root(data_root);
+        if (std::filesystem::exists(root / "Maps/Lev2_Inc_A.unr")) {
+            using hpvr::quest::GestureSpell;
+            const auto owned=[&](const char* map,const char* pattern,const char* spell,hpvr_hp1_spell_profile_report* report){
+                std::vector<hpvr_wand_vec2> points(HPVR_HP1_GESTURE_MAX_TEMPLATE_POINTS);
+                std::vector<std::int32_t> owned_segments(HPVR_HP1_GESTURE_MAX_SEGMENTS);
+                Expect(hpvr_hp1_load_spell_profile_utf8((root / "system/HPBase.u").string().c_str(),
+                    (root / "Maps" / map).string().c_str(), pattern, spell, points.data(),
+                    static_cast<std::uint32_t>(points.size()), owned_segments.data(),
+                    static_cast<std::uint32_t>(owned_segments.size()), report) == HPVR_HP1_PROFILE_OK,
+                    "owned spell profile loads");
+                std::vector<Point> shape;
+                for (std::uint32_t i = 0; i < report->template_point_count; ++i) shape.push_back({points[i].x, points[i].y});
+                return shape;
+            };
+            hpvr_hp1_spell_profile_report incendio{},flip{},aloho{},lev{};
+            const auto flame=owned("Lev2_Inc_A.unr","IncendioPattern","spellIncendio",&incendio);
+            const auto flip_shape=owned("Lev_Tut1.unr","FlipPattern","spellFlip",&flip);
+            const auto aloho_shape=owned("Lev_Tut3.unr","AlohoPattern","spellAloho",&aloho);
+            const auto lev_shape=owned("Lev_Tut3.unr","LevPattern","SPELLLEV",&lev);
+            Expect(flame.size() == 30 && incendio.accuracy_radius == .03F && incendio.draw_time_seconds == 10.0F &&
+                   incendio.pass_mark_count >= 4 && incendio.pass_marks[0] == .5F,
+                   "owned IncendioPattern keeps 30 points and the Lev2_Inc_A DrawTime 10 override");
+            // The closed-contour order check treats Incendio as closed only in
+            // relaxed mode (start/end 0.103 apart vs 2r = 0.06 / 0.105). The
+            // authored trace must still pass both lesson modes.
+            Expect(std::hypot(flame.front()[0]-flame.back()[0],flame.front()[1]-flame.back()[1]) > .06F &&
+                   std::hypot(flame.front()[0]-flame.back()[0],flame.front()[1]-flame.back()[1]) < .105F,
+                   "IncendioPattern closure sits between the original and relaxed seam radii");
+            for (const float radius : {.03F, .0525F}) for (const bool reverse : {false, true}) {
+                auto traced = flame;if (reverse) std::reverse(traced.begin(), traced.end());
+                Expect(hpvr::quest::CompareGestureShape(traced, flame, radius, radius > .03F).score >= .95F,
+                       "the authored flame traced in either direction passes original and relaxed lessons");
+            }
+            for (const auto* other : {&flip_shape, &aloho_shape, &lev_shape})
+                Expect(hpvr::quest::CompareGestureShape(*other, flame, .03F, false).score < .5F,
+                       "other runes fail the original Incendio lesson");
+            unsigned gameplay_cases=0,aloho_overlap=0;
+            for (float aspect : {.7F, 1.F, 1.4F}) for (unsigned degrees = 0; degrees < 360; degrees += 15)
+                for (bool backwards : {false, true}) for (bool mirrored : {false, true}) {
+                    auto points = flame;
+                    for (auto& p : points) p[0] = (p[0] - .5F) * aspect * (mirrored ? -1.F : 1.F);
+                    const auto drawn = Transform(points, float(degrees) * std::numbers::pi_v<float> / 180, .35F, backwards);
+                    Expect(hpvr::quest::CompareGameplayIncendioShape(drawn).score == 1,
+                           "the owned flame passes gameplay Incendio at any angle aspect direction or handedness");
+                    Expect(hpvr::quest::CompareGameplayGestureShape(drawn, flip_shape).score < .5F,
+                           "the owned flame never casts gameplay Flipendo");
+                    Expect(hpvr::quest::CompareGameplayWingardiumShape(drawn).score < .5F,
+                           "the owned flame never casts gameplay Wingardium");
+                    aloho_overlap += hpvr::quest::CompareGameplayAlohomoraShape(drawn, aloho_shape).score >= .5F;
+                    ++gameplay_cases;
+                }
+            for (const auto* other : {&flip_shape, &aloho_shape, &lev_shape})
+                for (unsigned degrees = 0; degrees < 360; degrees += 30)
+                    Expect(hpvr::quest::CompareGameplayIncendioShape(Transform(*other, float(degrees) * std::numbers::pi_v<float> / 180, .35F)).score < .5F,
+                           "owned Flipendo, Alohomora and Wingardium runes never cast gameplay Incendio");
+            hpvr::quest::QuestGesture charms_only;
+            Expect(charms_only.LoadProfiles(root, true) && !charms_only.SelectSpell(GestureSpell::Incendio),
+                   "maps without the Incendio flag cannot select it");
+            hpvr::quest::QuestGesture burning;
+            Expect(burning.LoadProfiles(root, true, true) && burning.SelectSpell(GestureSpell::Incendio) &&
+                   burning.selected_spell() == GestureSpell::Incendio, "the Incendio profile loads beside the charms");
+            Expect(burning.threshold() == .5F && burning.time_limit_seconds() == 10.0F &&
+                   burning.effective_accuracy() == burning.authored_accuracy(),
+                   "the Incendio lesson keeps its authored accuracy, first pass mark and 10 s deadline");
+            burning.SetGameplayMode(true);
+            Expect(burning.time_limit_seconds() == 0, "gameplay Incendio has no deadline");
+            Expect(burning.SelectSpell(GestureSpell::Alohomora) && burning.SelectSpell(GestureSpell::Incendio),
+                   "switching between charms and Incendio uses the preloaded profiles");
+            std::cout << "owned Incendio profile: lesson modes, closure and " << gameplay_cases << " gameplay traces passed (keyhole scorer also accepts "
+                      << aloho_overlap << "; the locked target picks the spell)\n";
+        }
         if (std::filesystem::exists(root / "Maps/Lev_Tut3.unr")) {
             using hpvr::quest::GestureSpell;
             hpvr::quest::QuestGesture multi;
@@ -477,49 +617,33 @@ int main() {
                 Expect(multi.threshold() == charm_profile.pass_marks[3] && multi.time_limit_seconds() == 12,
                        "new spell retains authored lesson timing and fourth mark");
             }
-            for (const unsigned map : {hpvr::quest::kCharmsTrainingMapId, hpvr::quest::kHogwartsReturnMapId}) {
-                // A fresh recognizer models direct save loading as well as asynchronous map travel.
-                hpvr::quest::QuestGesture map_gesture;
-                Expect(map_gesture.LoadMapProfiles(root, map), "scene loader loads gesture profiles for each charms-capable map");
-                map_gesture.SetGameplayMode(true);
-                for (unsigned spell_index = 0; spell_index < 2; ++spell_index) {
-                    Expect(map_gesture.SelectSpell(GestureSpell::Flipendo), "reset target identity before acquisition");
-                    map_gesture.Reset();
-                    hpvr::quest::GestureSample stroke{};
-                    stroke.tracked=true;stroke.predicted_display_time_ns=1'000'000'000;
-                    Expect(map_gesture.Observe(stroke), "aiming before rune acquisition observes a neutral gesture input");
-                    const auto spell=spell_index==0?GestureSpell::Alohomora:GestureSpell::Wingardium;
-                    Expect(map_gesture.SelectSpell(spell), "new rune selects its profile on the acquisition frame");
-                    const auto shape=Transform(owned_shapes[spell_index],.71F,.55F);
-                    const auto attempts=map_gesture.attempt_count();
-                    for(std::size_t i=0;i<shape.size();++i){
-                        stroke.cast_held=i+1!=shape.size();stroke.predicted_display_time_ns+=10'000'000;
-                        stroke.tip={(shape[i][0]-shape[0][0])*.42F,-(shape[i][1]-shape[0][1])*.42F,0};
-                        Expect(map_gesture.Observe(stroke), "first newly acquired typed stroke captures without an extra neutral frame");
-                    }
-                    hpvr::quest::FlipendoEvent charm_event;
-                    Expect(map_gesture.attempt_count()==attempts+1&&map_gesture.ConsumeEvent(&charm_event)&&charm_event.spell==spell,
-                           "hold aim draw release succeeds on the first attempt for either new spell");
-                    stroke.cast_held=true;stroke.predicted_display_time_ns+=10'000'000;
-                    Expect(map_gesture.Observe(stroke), "start another active typed stroke");
-                    Expect(map_gesture.SelectSpell(GestureSpell::Flipendo), "external mid-stroke profile change cancels the stroke");
-                    const auto canceled_attempts=map_gesture.attempt_count();
-                    stroke.predicted_display_time_ns+=10'000'000;
-                    Expect(map_gesture.Observe(stroke)&&map_gesture.attempt_count()==canceled_attempts&&!map_gesture.ConsumeEvent(&charm_event),
-                           "mid-stroke switching cannot cast or start again while the trigger remains held");
+            multi.SetGameplayMode(true);
+            for (unsigned spell_index = 0; spell_index < 2; ++spell_index) {
+                Expect(multi.SelectSpell(GestureSpell::Flipendo), "reset target identity before acquisition");
+                multi.Reset();
+                hpvr::quest::GestureSample stroke{};
+                stroke.tracked=true;stroke.predicted_display_time_ns=1'000'000'000;
+                Expect(multi.Observe(stroke), "aiming before rune acquisition observes a neutral gesture input");
+                const auto spell=spell_index==0?GestureSpell::Alohomora:GestureSpell::Wingardium;
+                Expect(multi.SelectSpell(spell), "new rune selects its profile on the acquisition frame");
+                const auto shape=Transform(owned_shapes[spell_index],.71F,.55F);
+                const auto attempts=multi.attempt_count();
+                for(std::size_t i=0;i<shape.size();++i){
+                    stroke.cast_held=i+1!=shape.size();stroke.predicted_display_time_ns+=10'000'000;
+                    stroke.tip={(shape[i][0]-shape[0][0])*.42F,-(shape[i][1]-shape[0][1])*.42F,0};
+                    Expect(multi.Observe(stroke), "first newly acquired typed stroke captures without an extra neutral frame");
                 }
+                hpvr::quest::FlipendoEvent charm_event;
+                Expect(multi.attempt_count()==attempts+1&&multi.ConsumeEvent(&charm_event)&&charm_event.spell==spell,
+                       "hold aim draw release succeeds on the first attempt for either new spell");
+                stroke.cast_held=true;stroke.predicted_display_time_ns+=10'000'000;
+                Expect(multi.Observe(stroke), "start another active typed stroke");
+                Expect(multi.SelectSpell(GestureSpell::Flipendo), "external mid-stroke profile change cancels the stroke");
+                const auto canceled_attempts=multi.attempt_count();
+                stroke.predicted_display_time_ns+=10'000'000;
+                Expect(multi.Observe(stroke)&&multi.attempt_count()==canceled_attempts&&!multi.ConsumeEvent(&charm_event),
+                       "mid-stroke switching cannot cast or start again while the trigger remains held");
             }
-            for (const unsigned early_map : {hpvr::quest::kIntroductionMapId,
-                    hpvr::quest::kFlipendoChallengeMapId, hpvr::quest::kBroomstickTrainingMapId}) {
-                Expect(multi.LoadMapProfiles(root, early_map) && multi.SelectSpell(GestureSpell::Flipendo),
-                       "earlier maps retain their Flipendo profile");
-                Expect(!multi.SelectSpell(GestureSpell::Alohomora) && !multi.SelectSpell(GestureSpell::Wingardium),
-                       "earlier maps clear unrequested charms profiles");
-            }
-            Expect(multi.LoadMapProfiles(root, hpvr::quest::kHogwartsReturnMapId) &&
-                   multi.SelectSpell(GestureSpell::Alohomora), "return-map reload restores Alohomora after a different map");
-            Expect(!multi.LoadMapProfiles(root, 999) && multi.selected_spell() == GestureSpell::Alohomora,
-                   "unknown map load fails without changing the active profile");
             Expect(!multi.SelectSpell(static_cast<GestureSpell>(99)) && multi.IsLoaded(),
                    "invalid selection preserves current loaded profile");
             Expect(!multi.LoadProfiles(root / "missing-package-root", true) && multi.IsLoaded(),
@@ -548,7 +672,7 @@ int main() {
         Expect(rotated.effective_accuracy() == rotated.authored_accuracy() * 1.75F &&
                    rotated.threshold() == profile.pass_marks[0] &&
                    rotated.time_limit_seconds() == 0,
-               "relaxed mode must preserve the previous demo assist at every tier");
+               "relaxed mode must preserve the previous assist at every tier");
         hpvr::quest::GestureSample arm{};
         arm.tracked = true;
         arm.predicted_display_time_ns = 2'000'000'000;

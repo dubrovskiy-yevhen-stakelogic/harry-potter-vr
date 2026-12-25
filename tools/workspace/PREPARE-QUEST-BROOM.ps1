@@ -10,7 +10,7 @@ param(
 )
 
 # Development preparation only. This never installs an APK, contacts a device,
-# launches the game, or changes the released demo's installer and map selection.
+# launches the game, or changes the player release's installer and map selection.
 $hpvrBroomArguments = @{
     GamePath=$GamePath; WorkRoot=$WorkRoot; HostBuildDirectory=$HostBuildDirectory; FfmpegPath=$FfmpegPath; MapId=$MapId
 }
@@ -104,7 +104,7 @@ function Invoke-HpvrBroomPreparation([string]$GamePath, [string]$WorkRoot,
     $cache = Join-Path $stage 'Cache/Scenes'
     New-Item -ItemType Directory -Path $audio, $encoded, $prepared, $cache -Force | Out-Null
     Write-Host "Private data: $privateRun"
-    Write-Host "Original game data is read-only. This development helper prepares map $MapId without changing the public demo."
+    Write-Host "Original game data is read-only. This development helper prepares map $MapId without changing the player release."
     $dependencies.Report | Set-Content -LiteralPath (Join-Path $privateRun 'dependency-report.txt') -Encoding UTF8
     $manifest = [Collections.Generic.List[object]]::new()
     foreach ($inputFile in $dependencies.Inputs) {

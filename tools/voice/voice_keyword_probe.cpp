@@ -14,7 +14,7 @@ int main(int argc, char** argv) {
     std::ifstream input(argv[2], std::ios::binary | std::ios::ate);
     if (!input) return 3;
     const auto bytes = input.tellg();
-    if (bytes <= 0 || bytes > 16000 * 2 * 120 || bytes % 2 != 0) return 4;
+    if (bytes <= 0 || bytes > 16000 * 2 * 600 || bytes % 2 != 0) return 4;
     std::vector<std::int16_t> pcm(static_cast<std::size_t>(bytes) / 2 + 8000);
     input.seekg(0);
     input.read(reinterpret_cast<char*>(pcm.data()), bytes);
@@ -22,9 +22,12 @@ int main(int argc, char** argv) {
     hpvr::quest::QuestVoiceDecoder decoder;
     const double threshold = argc > 3 ? std::stod(argv[3]) : hpvr::quest::kVoiceKeywordThreshold;
     const std::string spell_name = argc > 4 ? argv[4] : "flipendo";
-    if (spell_name != "flipendo" && spell_name != "alohomora" && spell_name != "wingardium") return 2;
+    if (spell_name != "flipendo" && spell_name != "alohomora" && spell_name != "wingardium" &&
+        spell_name != "incendio" && spell_name != "lumos") return 2;
     const auto spell = spell_name == "alohomora" ? hpvr::quest::VoiceSpell::Alohomora :
-        spell_name == "wingardium" ? hpvr::quest::VoiceSpell::Wingardium : hpvr::quest::VoiceSpell::Flipendo;
+        spell_name == "wingardium" ? hpvr::quest::VoiceSpell::Wingardium :
+        spell_name == "incendio" ? hpvr::quest::VoiceSpell::Incendio :
+        spell_name == "lumos" ? hpvr::quest::VoiceSpell::Lumos : hpvr::quest::VoiceSpell::Flipendo;
     if (!decoder.Load(argv[1], threshold) || !decoder.Begin(spell)) return 6;
     const auto start = std::chrono::steady_clock::now();
     unsigned hits = 0;

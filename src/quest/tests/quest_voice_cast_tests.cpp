@@ -38,6 +38,7 @@ void TestExactWordAndDuration() {
     VoiceCastGate gate;
     VoiceCastEvent event;
     const auto arm = Armed();
+    // "lumos" is a real keyword, but never for a Flipendo-armed target.
     for (auto word : {"", "noise", "lumos", "flip", "endo", "flippendo", "flipendo?",
                       "say flipendo", "not flipendo", "FLIPENDO", "f l i p e n d o"}) {
         Check(!gate.Accept(arm, 1, word, 0.8F, &event), "non-keyword text never becomes a cast");
@@ -113,14 +114,62 @@ void TestSpellIdentity() {
     Check(!gate.Accept(arm,22,"flipendo",.8F,&event),"Flipendo cannot levitate a block");
     Check(gate.Accept(arm,22,"wingardium",2.5F,&event)&&VoiceEventIsCurrent(arm,event),
           "complete two-word Wingardium phrase accepts longer duration");
-    arm.spell=static_cast<VoiceSpell>(3);
-    Check(!VoiceMayListen(arm)&&PackVoiceArm(arm)==0, "unsupported spells fail closed");
+    arm.generation=23;arm.spell=VoiceSpell::Incendio;
+    Check(VoiceKeyword(arm.spell)=="incendio","Incendio has its own keyword identity");
+    Check(UnpackVoiceArm(PackVoiceArm(arm)).spell==VoiceSpell::Incendio&&UnpackVoiceArm(PackVoiceArm(arm)).generation==23,
+          "Incendio survives atomic transport");
+    Check(!gate.Accept(arm,23,"flipendo",.8F,&event)&&!gate.Accept(arm,23,"alohomora",.8F,&event),
+          "other incantations cannot burn an Incendio target");
+    Check(!gate.Accept(arm,23,"incendio",.2F,&event)&&!gate.Accept(arm,23,"incendio",1.9F,&event),
+          "Incendio keeps the three-syllable timing bounds");
+    Check(gate.Accept(arm,23,"incendio",.7F,&event)&&VoiceEventIsCurrent(arm,event),"Incendio accepts its own word");
+    arm.generation=24;arm.spell=VoiceSpell::Flipendo;
+    Check(!gate.Accept(arm,24,"incendio",.7F,&event),"Incendio cannot cast Flipendo");
+    for(unsigned value=5;value<8;++value){
+        arm.spell=static_cast<VoiceSpell>(value);
+        Check(!VoiceMayListen(arm)&&PackVoiceArm(arm)==0, "unsupported spells fail closed");
+    }
+    auto top=Armed(kVoiceMaxGeneration);top.spell=VoiceSpell::Incendio;
+    Check(UnpackVoiceArm(PackVoiceArm(top)).generation==kVoiceMaxGeneration&&(PackVoiceArm(top)>>63)==0,
+          "three spell bits leave the shutdown bit free at the highest generation");
+}
+void TestLumos() {
+    Check(VoiceKeyword(VoiceSpell::Lumos)=="lumos", "Lumos has its own keyword");
+    Check(static_cast<unsigned>(VoiceSpell::Lumos)==4, "Lumos keeps the appended id 4");
+    auto arm = Armed(kVoiceMaxGeneration);
+    arm.spell = VoiceSpell::Lumos;
+    const auto word = PackVoiceArm(arm);
+    Check(word != 0 && (word >> 63) == 0, "Lumos at the largest generation never encodes shutdown");
+    const auto unpacked = UnpackVoiceArm(word);
+    Check(unpacked.spell == VoiceSpell::Lumos && unpacked.generation == kVoiceMaxGeneration &&
+          VoiceMayListen(unpacked), "three-bit spell id and generation survive transport");
+    for (unsigned flags = 0; flags < 32; ++flags) {
+        VoiceCastArm a{77, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0,
+            (flags & 16) != 0, VoiceSpell::Lumos};
+        const auto b = UnpackVoiceArm(PackVoiceArm(a));
+        Check(b.spell == VoiceSpell::Lumos && b.enabled == a.enabled && b.target_locked == a.target_locked &&
+              b.focused == a.focused && b.gameplay_allowed == a.gameplay_allowed &&
+              b.permission_granted == a.permission_granted, "spell bits never alias permission flags");
+    }
+    VoiceCastGate gate;
+    VoiceCastEvent event;
+    arm = Armed(30); arm.spell = VoiceSpell::Lumos;
+    for (auto word_text : {"flipendo", "alohomora", "wingardium", "LUMOS", "lumos?", "nox", "lumos maxima"})
+        Check(!gate.Accept(arm, 30, word_text, .6F, &event), "only the exact Lumos identity opens a Lumos target");
+    for (float seconds : {0.0F, .249F, 1.201F, 1.8F})
+        Check(!gate.Accept(arm, 30, "lumos", seconds, &event), "two-syllable window rejects implausible durations");
+    Check(gate.Accept(arm, 30, "lumos", kVoiceMinWordSeconds, &event), "short Lumos at the lower bound accepted");
+    Check(gate.Accept(Armed(31), 31, "flipendo", 1.5F, &event), "Flipendo keeps its longer 1.8 s window");
+    arm.generation = 32;
+    Check(gate.Accept(arm, 32, "lumos", kVoiceMaxLumosSeconds, &event), "Lumos upper bound inclusive");
+    arm.generation = 33; arm.spell = VoiceSpell::Flipendo;
+    Check(!gate.Accept(arm, 33, "lumos", .6F, &event), "Lumos cannot cast at a Flipendo target");
 }
 }  // namespace
 
 int main() {
     try {
-        TestTransportAndPermissions(); TestExactWordAndDuration(); TestStaleResults(); TestNumericInputMeter(); TestSpellIdentity();
+        TestTransportAndPermissions(); TestExactWordAndDuration(); TestStaleResults(); TestNumericInputMeter(); TestSpellIdentity(); TestLumos();
         std::cout << "voice casting policy: PASS (" << checks << " checks)\n";
         return 0;
     } catch (const std::exception& error) {

@@ -12,6 +12,16 @@ struct AuthoredLight {
     float radius = 1.0F;
     float intensity = 1.0F;
     std::uint32_t effect = 0;
+    bool special = false;  // bSpecialLit: reaches special actors and faces only
+};
+
+// What an actor adds to its light: bSpecialLit, AmbientGlow (already in light units)
+// and ScaleGlow. The default is an ordinary actor.
+struct ActorGlow {
+    bool special = false;
+    float ambient = 0.0F;
+    float scale = 1.0F;
+    bool operator==(const ActorGlow&) const = default;
 };
 
 // Two strongest authored dark lights, evaluated in the mover's local space.
@@ -36,6 +46,11 @@ static_assert(sizeof(AuthoredDarkLightPush) == 64);
 [[nodiscard]] std::uint32_t PackAuthoredLighting(
     const std::array<float, 3>& position,
     std::span<const AuthoredLight> lights);
+
+// The same for one actor: lights of its own bSpecialLit class, its glow, its scale.
+[[nodiscard]] std::uint32_t PackActorLighting(
+    const std::array<float, 3>& position,
+    std::span<const AuthoredLight> lights, const ActorGlow& glow);
 
 [[nodiscard]] float PackedLightingLuminance(
     std::uint32_t packed_light) noexcept;

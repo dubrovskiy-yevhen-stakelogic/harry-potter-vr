@@ -4,17 +4,24 @@
 #include "quest_scene.h"
 #include "quest_load_trace.h"
 #include "quest_voice_cast_android.h"
+#if defined(__ANDROID__)
 #include <android/native_activity.h>
+#endif
 
 #include "hpvr/quest_view.h"
 #include "hpvr/quest_recenter.h"
 #include "hpvr/quest_gesture.h"
+#include "hpvr/quest_lumos.h"
+#include "hpvr/quest_voice_spells.h"
 #include "hpvr/quest_frontend.h"
+#include "hpvr/quest_frontend_flow.h"  // level info page
 #include "hpvr/quest_startup.h"
 #include "hpvr/quest_loading_indicator.h"
 
 #include <android/log.h>
+#if defined(__ANDROID__)
 #include <jni.h>
+#endif
 #include <vulkan/vulkan.h>
 
 #include <openxr/openxr_platform.h>
@@ -23,6 +30,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <future>
@@ -31,6 +39,15 @@
 #include <string>
 #include <ctime>
 #include <vector>
+#include <initializer_list>
+#include <utility>
+#if defined(HPVR_DEVELOPER_MAPS)&&defined(HPVR_PCVR) // desk bench script commands
+#include "pcvr_bench.h"
+#include "hpvr/quest_bench_probes.h"  // walkto / route
+#include <deque>
+#define HPVR_BENCH_COMMANDS 1
+namespace {constexpr std::array<std::string_view,5> kBenchSpells{"flipendo","alohomora","wingardium","incendio","lumos"};} // GestureSpell order
+#endif
 
 namespace hpvr::quest {
 namespace {
@@ -38,7 +55,14 @@ namespace {
 constexpr char kLogTag[] = "HPVR.Quest";
 constexpr std::uint32_t kViewCount = 2;
 double WallMs(){return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+#if defined(_WIN32)
+}  // namespace
+double PcvrThreadCpuMs();  // pcvr_platform.cpp
+namespace {
+double ThreadMs(){return PcvrThreadCpuMs();}
+#else
 double ThreadMs(){timespec t{};clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);return double(t.tv_sec)*1000+double(t.tv_nsec)*1e-6;}
+#endif
 void Smooth(float& value,double sample){if(!std::isfinite(sample)||sample<0)return;value=value<0?float(sample):value*.9F+float(sample)*.1F;}
 
 #define HPVR_LOGI(...) __android_log_print(ANDROID_LOG_INFO, kLogTag, __VA_ARGS__)
@@ -126,6 +150,7 @@ struct XrVulkanSmoke::State {
     std::array<float,3> voice_target_point{};
     std::vector<std::uint8_t> startup_pixels;
     XrSwapchain startup_swapchain=XR_NULL_HANDLE;
+    std::future<std::vector<std::uint8_t>> level_info_future; // HPConsole.DrawLevelInfo page
     XrSwapchain loading_icon_swapchain=XR_NULL_HANDLE;
     XrSpace startup_space=XR_NULL_HANDLE;
     ViewPose startup_pose{};
@@ -160,6 +185,7 @@ struct XrVulkanSmoke::State {
     bool input_release_pending=false;
     XrAction move_action = XR_NULL_HANDLE;
     XrAction turn_action = XR_NULL_HANDLE;
+    XrAction haptic_left = XR_NULL_HANDLE, haptic_right = XR_NULL_HANDLE;
     XrPath left_hand = XR_NULL_PATH;
     XrPath right_hand = XR_NULL_PATH;
     XrSpace grip_space = XR_NULL_HANDLE;
@@ -205,9 +231,12 @@ struct XrVulkanSmoke::State {
     XrTime last_predicted_time = 0;
     XrTime local_space_change_time = 0;
     float trigger_value = 0.0F;
+    float quid_grip_value = 0.0F; // Quidditch catch grip
     bool cast_held = false;
     bool back_held = false;
+    bool brake_held=false,brake_latch=false;  // raw B (Quidditch brake) and its in-flight latch
     bool jump_held=false;
+    std::array<float,2> squeeze{}; // left/right grip values (quidditch boost/brake)
     bool cinematic_reference_valid=false;
     bool cinematic_first_person=false;
     ViewPose cinematic_reference{},last_world_head{};
@@ -225,6 +254,7 @@ struct XrVulkanSmoke::State {
     ProgressSave transferred_progress{};
     unsigned transferred_slot=0,loading_map_id=0;
     bool map_transfer=false;
+    bool bench_restore=false;  // PCVR desk bench: the startup load arrives like a level-select start
     bool scene_load_failed = false;
     bool scene_load_adopted = false;
 };
@@ -261,9 +291,41 @@ void ResetSceneInput(auto& state,bool reset_placement){
     }
 }
 
+// Every level load shows HPConsole.DrawLevelInfo (parchment, level name, objective,
+// "Find N secret ..."); only the start of the game keeps the Warner art. Composed off the main thread.
+void QueueLevelInfo(auto& state,unsigned map_id,bool transfer){
+    const auto* map=FindQuestMap(map_id);
+    if(!map||(!transfer&&map_id==0))return;
+    if(state.level_info_future.valid())state.level_info_future.wait();
+    state.level_info_future=std::async(std::launch::async,[root=state.data_root,url=std::string(map->package_path),map_id](){
+        std::vector<std::uint8_t> pixels;std::string error;
+        try{pixels=flow::BuildLevelInfoScreen(root,url,true,&error);}catch(const std::exception& e){error=e.what();}
+        if(pixels.empty())HPVR_LOGE("[hpvr.quest.startup] status=LEVEL_INFO_FAILED map=%u reason=%s",map_id,error.c_str());
+        else HPVR_LOGI("[hpvr.quest.startup] status=LEVEL_INFO map=%u",map_id);
+        return pixels;
+    });
+}
+bool UploadStaticLayer(auto& s,const std::vector<std::uint8_t>& pixels,
+                       unsigned width,unsigned height,XrSwapchain* swapchain);
+// Replaces the loading page once composed; on a failure the previous one stays.
+void AdoptLevelInfo(auto& state){
+    if(!state.level_info_future.valid()||state.startup_swapchain==XR_NULL_HANDLE||
+       state.level_info_future.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+    auto pixels=state.level_info_future.get();
+    if(pixels.empty())return;
+    XrSwapchain page=XR_NULL_HANDLE;
+    if(!UploadStaticLayer(state,pixels,flow::kLevelInfoWidth,flow::kLevelInfoHeight,&page)){
+        if(page!=XR_NULL_HANDLE)xrDestroySwapchain(page);
+        return;
+    }
+    xrDestroySwapchain(state.startup_swapchain);
+    state.startup_swapchain=page;state.startup_pixels=std::move(pixels); // also after a session restart
+}
+
 bool QueueSceneLoad(auto& state,unsigned map_id,bool transfer){
     if(state.scene_load_future.valid())return false;
     try{
+        QueueLevelInfo(state,map_id,transfer);
         state.loading_scene=std::make_unique<QuestScene>();
         state.loading_gesture=std::make_unique<QuestGesture>();
         QuestScene* const pending=state.loading_scene.get();
@@ -274,8 +336,13 @@ bool QueueSceneLoad(auto& state,unsigned map_id,bool transfer){
             [pending,profile,root=state.data_root,saves=state.save_root,map_id](){
                 HPVR_LOGI("[hpvr.quest.scene.async] status=STARTED map=%u mode=CPU_ONLY",map_id);
                 if(!pending->LoadFromOwnedData(root,saves,map_id))return false;
-                if(profile&&!profile->LoadMapProfiles(root,map_id)){
+                if(profile&&!profile->LoadProfiles(root,HasCharmsSpellProfiles(map_id),HasIncendioSpellProfile(map_id))){
                     SceneLoadTrace::Note(saves,map_id,"SPELL GESTURE PROFILES FAILED");
+                    return false;
+                }
+                // LumosPattern from Lev3_Intro, additive to the profiles above.
+                if(profile&&lumos::HasLumosProfile(map_id)&&!profile->LoadLumosProfile(root)){
+                    SceneLoadTrace::Note(saves,map_id,"LUMOS GESTURE PROFILE FAILED");
                     return false;
                 }
                 return true;
@@ -443,12 +510,14 @@ bool CreateInput(auto& state) {
                       &state.move_action) ||
         !CreateAction(state.action_set, XR_ACTION_TYPE_VECTOR2F_INPUT,
                       "right_turn", "Turn", state.right_hand,
-                      &state.turn_action)) {
+                      &state.turn_action) ||
+        !CreateAction(state.action_set,XR_ACTION_TYPE_VIBRATION_OUTPUT,"left_haptic","Left Vibration",state.left_hand,&state.haptic_left) ||
+        !CreateAction(state.action_set,XR_ACTION_TYPE_VIBRATION_OUTPUT,"right_haptic","Right Vibration",state.right_hand,&state.haptic_right)) {
         return false;
     }
 
     XrPath profile = XR_NULL_PATH;
-    std::array<XrPath, 12> source_paths{};
+    std::array<XrPath, 14> source_paths{};
     if (!StringToPath(state.xr_instance,
                       "/interaction_profiles/oculus/touch_controller",
                       &profile) ||
@@ -470,10 +539,12 @@ bool CreateInput(auto& state) {
         !StringToPath(state.xr_instance,"/user/hand/left/input/thumbstick/click",&source_paths[8]) ||
         !StringToPath(state.xr_instance,"/user/hand/left/input/squeeze/value",&source_paths[9]) ||
         !StringToPath(state.xr_instance,"/user/hand/right/input/squeeze/value",&source_paths[10]) ||
-        !StringToPath(state.xr_instance,"/user/hand/right/input/thumbstick/click",&source_paths[11])) {
+        !StringToPath(state.xr_instance,"/user/hand/right/input/thumbstick/click",&source_paths[11]) ||
+        !StringToPath(state.xr_instance,"/user/hand/left/output/haptic",&source_paths[12]) ||
+        !StringToPath(state.xr_instance,"/user/hand/right/output/haptic",&source_paths[13])) {
         return false;
     }
-    const std::array<XrActionSuggestedBinding, 13> bindings{{
+    const std::array<XrActionSuggestedBinding, 15> bindings{{
         {state.grip_action, source_paths[0]},
         {state.aim_action, source_paths[1]},
         {state.trigger_action, source_paths[2]},
@@ -485,6 +556,7 @@ bool CreateInput(auto& state) {
         {state.sprint_action,source_paths[8]},
         {state.left_squeeze,source_paths[9]},{state.right_squeeze,source_paths[10]},
         {state.right_stick_click_action,source_paths[11]},
+        {state.haptic_left,source_paths[12]},{state.haptic_right,source_paths[13]},
     }};
     XrInteractionProfileSuggestedBinding suggested{};
     suggested.type = XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING;
@@ -497,6 +569,52 @@ bool CreateInput(auto& state) {
                  "xrSuggestInteractionProfileBindings(Touch)")) {
         return false;
     }
+#if defined(_WIN32)
+    // PCVR: Touch stays the reference layout. Other controllers get the
+    // nearest equivalent; a runtime that refuses a profile is not fatal.
+    const auto suggest=[&state](const char* profile_name,
+        std::initializer_list<std::pair<XrAction,const char*>> entries){
+        XrPath other=XR_NULL_PATH;
+        if(XR_FAILED(xrStringToPath(state.xr_instance,profile_name,&other)))return;
+        std::vector<XrActionSuggestedBinding> list;
+        for(const auto& [action,path_name]:entries){
+            XrPath path=XR_NULL_PATH;
+            if(XR_SUCCEEDED(xrStringToPath(state.xr_instance,path_name,&path)))list.push_back({action,path});
+        }
+        XrInteractionProfileSuggestedBinding request{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        request.interactionProfile=other;
+        request.countSuggestedBindings=static_cast<std::uint32_t>(list.size());
+        request.suggestedBindings=list.data();
+        const XrResult result=xrSuggestInteractionProfileBindings(state.xr_instance,&request);
+        HPVR_LOGI("[hpvr.pcvr.input] profile=%s bindings=%zu result=%d",profile_name,list.size(),static_cast<int>(result));
+    };
+    suggest("/interaction_profiles/valve/index_controller",{
+        {state.haptic_left,"/user/hand/left/output/haptic"},{state.haptic_right,"/user/hand/right/output/haptic"},
+        {state.grip_action,"/user/hand/right/input/grip/pose"},{state.aim_action,"/user/hand/right/input/aim/pose"},
+        {state.trigger_action,"/user/hand/right/input/trigger/value"},{state.cast_action,"/user/hand/right/input/trigger/value"},
+        {state.move_action,"/user/hand/left/input/thumbstick"},{state.turn_action,"/user/hand/right/input/thumbstick"},
+        {state.back_action,"/user/hand/right/input/b/click"},{state.jump_action,"/user/hand/right/input/a/click"},
+        {state.menu_action,"/user/hand/left/input/b/click"},{state.sprint_action,"/user/hand/left/input/thumbstick/click"},
+        {state.left_squeeze,"/user/hand/left/input/squeeze/value"},{state.right_squeeze,"/user/hand/right/input/squeeze/value"},
+        {state.right_stick_click_action,"/user/hand/right/input/thumbstick/click"}});
+    suggest("/interaction_profiles/microsoft/motion_controller",{
+        {state.haptic_left,"/user/hand/left/output/haptic"},{state.haptic_right,"/user/hand/right/output/haptic"},
+        {state.grip_action,"/user/hand/right/input/grip/pose"},{state.aim_action,"/user/hand/right/input/aim/pose"},
+        {state.trigger_action,"/user/hand/right/input/trigger/value"},{state.cast_action,"/user/hand/right/input/trigger/value"},
+        {state.move_action,"/user/hand/left/input/thumbstick"},{state.turn_action,"/user/hand/right/input/thumbstick"},
+        {state.back_action,"/user/hand/right/input/menu/click"},{state.jump_action,"/user/hand/right/input/trackpad/click"},
+        {state.menu_action,"/user/hand/left/input/menu/click"},{state.sprint_action,"/user/hand/left/input/thumbstick/click"},
+        {state.left_squeeze,"/user/hand/left/input/squeeze/click"},{state.right_squeeze,"/user/hand/right/input/squeeze/click"},
+        {state.right_stick_click_action,"/user/hand/right/input/thumbstick/click"}});
+    suggest("/interaction_profiles/htc/vive_controller",{
+        {state.haptic_left,"/user/hand/left/output/haptic"},{state.haptic_right,"/user/hand/right/output/haptic"},
+        {state.grip_action,"/user/hand/right/input/grip/pose"},{state.aim_action,"/user/hand/right/input/aim/pose"},
+        {state.trigger_action,"/user/hand/right/input/trigger/value"},{state.cast_action,"/user/hand/right/input/trigger/value"},
+        {state.move_action,"/user/hand/left/input/trackpad"},{state.turn_action,"/user/hand/right/input/trackpad"},
+        {state.back_action,"/user/hand/right/input/menu/click"},{state.jump_action,"/user/hand/right/input/trackpad/click"},
+        {state.menu_action,"/user/hand/left/input/menu/click"},{state.sprint_action,"/user/hand/left/input/trackpad/click"},
+        {state.left_squeeze,"/user/hand/left/input/squeeze/click"},{state.right_squeeze,"/user/hand/right/input/squeeze/click"}});
+#endif
     XrSessionActionSetsAttachInfo attach{};
     attach.type = XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO;
     attach.countActionSets = 1;
@@ -527,6 +645,27 @@ bool CreateInput(auto& state) {
     return true;
 }
 
+// One pulse on both controllers. A refused pulse never stops the frame loop.
+void ApplyHaptics(auto& state) {
+    const auto pulse = state.scene.TakeHaptic();
+    if (pulse[0] <= 0 || pulse[1] <= 0 || state.session_state != XR_SESSION_STATE_FOCUSED) return;
+    XrHapticVibration vibration{};
+    vibration.type = XR_TYPE_HAPTIC_VIBRATION;
+    vibration.amplitude = pulse[0];
+    vibration.duration = static_cast<XrDuration>(static_cast<double>(pulse[1]) * 1e9);
+    vibration.frequency = XR_FREQUENCY_UNSPECIFIED;
+    XrResult result = XR_SUCCESS;
+    for (const bool right : {false, true}) {
+        XrHapticActionInfo info{};
+        info.type = XR_TYPE_HAPTIC_ACTION_INFO;
+        info.action = right ? state.haptic_right : state.haptic_left;
+        info.subactionPath = right ? state.right_hand : state.left_hand;
+        const auto one = xrApplyHapticFeedback(state.session, &info, reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
+        if (XR_FAILED(one)) result = one;
+    }
+    HPVR_LOGI("[hpvr.quest.haptic] amplitude=%.2f seconds=%.2f result=%d", pulse[0], pulse[1], static_cast<int>(result));
+}
+
 void DestroyInputSpaces(auto& state) {
     if (state.aim_space != XR_NULL_HANDLE) {
         xrDestroySpace(state.aim_space);
@@ -553,6 +692,7 @@ void DestroyInputActions(auto& state) {
     state.recenter_chord.Reset();state.recenter_requested=false;
     state.move_action = XR_NULL_HANDLE;
     state.turn_action = XR_NULL_HANDLE;
+    state.haptic_left = state.haptic_right = XR_NULL_HANDLE;
     state.left_hand = XR_NULL_PATH;
     state.right_hand = XR_NULL_PATH;
 }
@@ -634,6 +774,7 @@ bool SyncInput(auto& state, const XrTime predicted_time, const bool tracking_act
     back.type=XR_TYPE_ACTION_STATE_BOOLEAN;
     if(!CheckXr(xrGetActionStateBoolean(state.session,&get_info,&back),"xrGetActionStateBoolean(menu)"))return false;
     state.back_held=focused&&back.isActive==XR_TRUE&&back.currentState==XR_TRUE;
+    state.brake_held=state.back_held;
     get_info.action=state.jump_action;XrActionStateBoolean jump{};jump.type=XR_TYPE_ACTION_STATE_BOOLEAN;
     if(!CheckXr(xrGetActionStateBoolean(state.session,&get_info,&jump),"xrGetActionStateBoolean(jump)"))return false;
     state.jump_held=focused&&jump.isActive&&jump.currentState;
@@ -647,9 +788,23 @@ bool SyncInput(auto& state, const XrTime predicted_time, const bool tracking_act
         if(!CheckXr(xrGetActionStateFloat(state.session,&get_info,&grip),"squeeze"))return false;
         grips[i]=grip.isActive?grip.currentState:0;
     }
+    state.quid_grip_value=focused?grips[1]:0;
     const bool menu_pressed=focused&&menu.isActive&&menu.currentState;
+    state.squeeze=grips;
+#if defined(_WIN32)
+    // PCVR runtimes may reserve the left Menu button (SteamVR dashboard), so
+    // both grips + B opens the VR menu too. B alone stays back / game pause.
+    const bool b_pressed=state.back_held;
+    state.vr_menu_requested=state.vr_chord.Update(focused,menu_pressed||b_pressed,grips[0],grips[1]);
+    state.back_held=(b_pressed||menu_pressed)&&!state.vr_chord.consumed;
+#else
     state.vr_menu_requested=state.vr_chord.Update(focused,menu_pressed,grips[0],grips[1]);
     state.back_held=state.back_held||(menu_pressed&&!state.vr_chord.consumed);
+#endif
+    // quest_quidditch_brake.inl: in a Quidditch match B is the brake (retail bBroomBrake on Z), Menu pauses (retail Escape).
+    if(!state.brake_held)state.brake_latch=false;
+    else if(state.scene.QuidditchBrakeOwnsB())state.brake_latch=true;
+    if(state.brake_latch)state.back_held=menu_pressed&&!state.vr_chord.consumed;
     get_info.subactionPath=state.left_hand;
     get_info.action=state.sprint_action;
     XrActionStateBoolean sprint{};sprint.type=XR_TYPE_ACTION_STATE_BOOLEAN;
@@ -665,7 +820,7 @@ bool SyncInput(auto& state, const XrTime predicted_time, const bool tracking_act
     if(state.recenter_requested||state.recenter_chord.consumed){
         state.input_release_pending=true;
         *locomotion_input={};*cast_held=false;
-        state.cast_held=state.back_held=state.jump_held=state.vr_menu_requested=false;
+        state.cast_held=state.back_held=state.jump_held=state.vr_menu_requested=state.brake_held=false;
         state.sprint_enabled=false;state.sprint_button_held=sprint_held;state.trigger_value=0;
         return true;
     }
@@ -679,7 +834,7 @@ bool SyncInput(auto& state, const XrTime predicted_time, const bool tracking_act
             std::abs(locomotion_input->turn_x)<.18F;
         state.input_release_pending=!neutral;
         *locomotion_input={};*cast_held=false;
-        state.cast_held=state.back_held=state.jump_held=state.vr_menu_requested=false;
+        state.cast_held=state.back_held=state.jump_held=state.vr_menu_requested=state.brake_held=false;
         state.sprint_enabled=false;state.trigger_value=0;
         return true;
     }
@@ -748,7 +903,8 @@ XrVulkanSmoke::~XrVulkanSmoke() {
     Destroy();
 }
 
-bool XrVulkanSmoke::LoadHogwarts(const std::filesystem::path& data_root,const std::filesystem::path& save_root) {
+bool XrVulkanSmoke::LoadHogwarts(const std::filesystem::path& data_root,const std::filesystem::path& save_root,unsigned start_map,
+                                 unsigned bench_slot) {
     State& state = *state_;
     if (state.scene_load_future.valid() || state.scene_load_adopted) {
         return false;
@@ -756,11 +912,23 @@ bool XrVulkanSmoke::LoadHogwarts(const std::filesystem::path& data_root,const st
     state.startup_pixels=LoadWarnerStartup(data_root);
     if(state.startup_pixels.empty()){HPVR_LOGE("[hpvr.quest.startup] status=ART_MISSING");return false;}
     state.data_root=data_root;state.save_root=save_root;
-    return QueueSceneLoad(state,0,false);
+    // A developer-preview start map needs the developer switch (PCVR
+    // developer builds only); Android always passes 0.
+    if(start_map!=0&&!IsReachableQuestMap(start_map)){HPVR_LOGE("[hpvr.quest.startup] status=START_MAP_REJECTED map=%u",start_map);return false;}
+    if(bench_slot<3){
+        if(!QuestScene::LevelSelectProgress(start_map,&state.transferred_progress)){
+            HPVR_LOGE("[hpvr.quest.startup] status=BENCH_PRESET_MISSING map=%u",start_map);return false;
+        }
+        state.transferred_slot=bench_slot;state.bench_restore=true;
+        HPVR_LOGI("[hpvr.quest.startup] bench_level=%u slot=%u completed_maps=0x%x",start_map,bench_slot,
+                  static_cast<unsigned>(state.transferred_progress.completed_maps));
+    }
+    return QueueSceneLoad(state,start_map,false);
 }
 
 bool XrVulkanSmoke::PumpHogwartsLoad() {
     State& state = *state_;
+    AdoptLevelInfo(state);
     if(!state.scene_load_future.valid()){
         if(state.scene_load_adopted){
             unsigned map_id=0;
@@ -778,8 +946,9 @@ bool XrVulkanSmoke::PumpHogwartsLoad() {
     bool loaded=false;
     try{
         loaded=state.scene_load_future.get();
-        if(loaded&&state.map_transfer)
+        if(loaded&&(state.map_transfer||state.bench_restore))
             state.loading_scene->RestoreTransferredProgress(state.transferred_progress,state.transferred_slot);
+        state.bench_restore=false;
     }catch(const std::exception& error){
         HPVR_LOGE("[hpvr.quest.scene.async] status=LOAD_EXCEPTION map=%u reason=%s",state.loading_map_id,error.what());
         SceneLoadTrace::Note(state.save_root,state.loading_map_id,error.what());
@@ -794,6 +963,8 @@ bool XrVulkanSmoke::PumpHogwartsLoad() {
         state.scene_load_failed = true;
         state.loading_scene.reset();state.loading_gesture.reset();
         HPVR_LOGE("[hpvr.quest.scene.async] status=LOAD_FAILED map=%u retained=%u",state.loading_map_id,state.map_transfer?1U:0U);
+        HPVR_LOGE("[hpvr.quest.scene.async] failure=\"%s\"",
+                  DescribeLoadFailure(state.save_root,state.loading_map_id,"LOAD FAILED").c_str());
         if(state.map_transfer){
             state.scene.AbortMapTransition(DescribeLoadFailure(state.save_root,state.loading_map_id,
                 "COULD NOT LOAD THIS LEVEL").c_str());
@@ -1785,6 +1956,17 @@ bool XrVulkanSmoke::RenderFrame() {
             }else{input_ok=false;}
         }
         if(!tracking_active){locomotion_input={};cast_held=false;wand_tracked=false;}
+#ifdef HPVR_BENCH_COMMANDS
+        // `play chase` (quest_chase_bench.inl): last frame's pilot input enters before the front end reads the
+        // broom sticks, the same place a controller's input does.
+        static QuestScene::BenchChaseIntent bench_chase{};static bool bench_chase_on=false;
+        if(bench_chase_on&&bench_chase.active&&tracking_active&&input_ok){
+            locomotion_input.move_active=true;locomotion_input.move_x=0;locomotion_input.move_y=bench_chase.forward;
+            locomotion_input.turn_active=true;locomotion_input.turn_x=0;locomotion_input.turn_y=bench_chase.vertical;
+            locomotion_input.sprint=bench_chase.boost;
+            if(bench_chase.confirm)cast_held=true;
+        }
+#endif
         ViewPose menu_head{};
         if(tracking_active&&input_ok && state.locomotion.MapPose(head_pose,&menu_head)){
             if(state.vr_menu_requested)state.scene.ToggleVrMenu();
@@ -1798,6 +1980,331 @@ bool XrVulkanSmoke::RenderFrame() {
             if(state.scene.ConsumePlayerPlacement(&restored,&restored_yaw))
                 input_ok=state.locomotion.RestoreHead(restored,restored_yaw);
         }
+#ifdef HPVR_BENCH_COMMANDS
+        hpvr::pcvr::ReportBenchState(state.scene.IsCutscenePlaying(),state.scene.IsFrontEndVisible());
+        // Input-script commands teleport / aim / cast / learn / skip, in script order. A look change reaches the head
+        // and wand poses on the next frame, so a cast waits two frames after it.
+        static std::deque<std::string> bench_queue;
+        static unsigned bench_hold=0;
+        static bool bench_play=false,bench_fed=false;
+        static hpvr::quest::bench_probes::Walker bench_walker;  // walkto / route
+        static unsigned bench_walks_done=0;
+        // `jumpto x z [takeoff_m] [floor_y]`: a closed-loop jump, as a player steers one. Run at the target with the
+        // stick, press A when it is takeoff_m away (at once if it is nearer), then in the air push the stick so that the
+        // retail AirControl (AccelRate 1024 x 0.25) brings Harry over the target when he comes down to floor_y (default:
+        // the take-off floor). Input only: stick, look and A. Ends at LANDED / LEDGE_GRAB (after the mantle) / NO_JUMP / TIMEOUT.
+        struct BenchJumper{bool active=false,have_floor=false;int phase=0;float x=0,z=0,takeoff=2.5F,floor=0,t=0,start_feet=0;std::int32_t mover=0;float edge=.35F;};  // edge= lookahead
+        // `waitnear ref x z dist [timeout]`: the clock holds until the point (x z at the mover's key 0) that mover `ref`
+        // carries is within dist m of Harry (a player waiting for a moving pad). `jumpto ... @ref` lands on that moving point.
+        struct BenchWaitNear{bool active=false;std::int32_t mover=0;float x=0,z=0,dist=1,timeout=30,t=0;};
+        static BenchWaitNear bench_waitnear;
+        struct BenchWaitBoss{bool active=false,corridor=false,seen=false;float timeout=1800,t=0;};static BenchWaitBoss bench_waitboss;  // `waitboss [timeout]`
+        // one `waitguard` verb, both probe syntaxes:
+        //  `waitguard X Z DIST TIMEOUT GUARD far|near` (first word is a number): until GUARD is farther / nearer than DIST
+        //            m from X Z; the clock runs during cutscenes too.
+        //  `waitguard NAME far|near X Z DIST TIMEOUT` | `waitguard NAME far|near harry DIST TIMEOUT` |
+        //            `waitguard NAME mode MODE TIMEOUT` | `waitguard NAME unseen TIMEOUT`: until the guard (name or ref) is at least /
+        //            at most DIST m from the point (or from Harry), is in MODE, or does not see Harry; the clock stops in cutscenes.
+        // Observation only.
+        struct BenchWaitGuard{bool active=false,m22=false,far=true,harry=false;int kind=0;std::string name,mode;float x=0,z=0,dist=3,timeout=30,t=0;};
+        static BenchWaitGuard bench_waitguard;
+        static float bench_guardlog=0,bench_guardlog_t=0;  // `guardlog`
+        static float bench_guard_period=0;  // `guardlog`
+        static BenchJumper bench_jumper;
+        static bool bench_trace=false;  // `trace on|off`: one [hpvr.bench.trace] line per frame (body, jump/climb, air velocity)
+        std::string bench_cast;
+        for(std::string line;hpvr::pcvr::PollBenchCommand(&line);)bench_queue.push_back(std::move(line));
+        if(bench_hold)--bench_hold;
+        while(tracking_active&&input_ok&&!recentered&&!bench_hold&&!bench_walker.active()&&!bench_jumper.active&&!bench_waitnear.active&&!bench_waitboss.active&&!bench_waitguard.active&&!bench_queue.empty()){  // both waits
+            std::istringstream words(bench_queue.front());std::string verb;words>>verb;
+            const std::string line=bench_queue.front();bench_queue.pop_front();
+            const float body_yaw=state.locomotion.yaw_radians();
+            constexpr float kDegrees=57.2957795F;
+            if(verb=="cast"){words>>bench_cast;break;}
+            if(verb=="skip"){state.scene.BenchSkip();break;}
+            if(verb=="trace"){std::string how;words>>how;bench_trace=how!="off";HPVR_LOGI("[hpvr.bench.trace] status=%s",bench_trace?"ON":"OFF");continue;}
+            if(verb=="play"){std::string who,how;words>>who>>how;bench_play=who=="finale";bench_fed=how=="fed";
+                bench_chase_on=who=="chase";bench_chase={};HPVR_LOGI("[hpvr.bench.play] %s",line.c_str());continue;}
+            if(verb=="event"){std::string name;words>>name;state.scene.BenchEvent(name);break;}
+            if(verb=="dump"){state.scene.BenchDump();continue;}
+            if(verb=="guards"){std::string what;words>>what;state.scene.BenchGuards(state.locomotion.CapsuleCenter(),false,what=="points","ASK");continue;}
+            if(verb=="guardlog"){float p=0;words>>p;bench_guard_period=std::max(0.F,p);bench_guardlog=bench_guard_period;bench_guardlog_t=0;  // both line formats
+                HPVR_LOGI("[hpvr.bench.guard] status=LOG period=%.2f",bench_guard_period);HPVR_LOGI("[hpvr.bench.guardlog] status=%s every=%.2f",bench_guardlog>0?"ON":"OFF",bench_guardlog);continue;}
+            if(verb=="waitguard"&&[&]{std::istringstream peek(line);std::string v,first;peek>>v>>first;char* end=nullptr;std::strtof(first.c_str(),&end);return first.empty()||end!=first.c_str()+first.size();}()){  // (first word is a guard name)
+                BenchWaitGuard w{};w.m22=true;w.dist=0;std::string how;std::vector<std::string> rest;words>>w.name>>how;for(std::string t;words>>t;)rest.push_back(t);
+                bool ok=!w.name.empty()&&!rest.empty();
+                if(ok){char* end=nullptr;w.timeout=std::strtof(rest.back().c_str(),&end);ok=end&&*end==0;rest.pop_back();}
+                if(ok&&(how=="far"||how=="near")){w.kind=how=="far"?0:1;
+                    if(rest.size()==2&&rest[0]=="harry"){w.harry=true;w.dist=std::strtof(rest[1].c_str(),nullptr);}
+                    else if(rest.size()==3){w.x=std::strtof(rest[0].c_str(),nullptr);w.z=std::strtof(rest[1].c_str(),nullptr);w.dist=std::strtof(rest[2].c_str(),nullptr);}
+                    else ok=false;}
+                else if(ok&&how=="mode"&&rest.size()==1){w.kind=2;w.mode=rest[0];}
+                else if(ok&&how=="unseen"&&rest.empty())w.kind=3;
+                else if(ok&&how=="quiet"&&rest.size()==1){w.kind=4;w.dist=std::strtof(rest[0].c_str(),nullptr);}  // heads A,B,..: next bite >= s away
+                else ok=false;
+                if(!ok){HPVR_LOGE("[hpvr.bench.waitguard] status=BAD_LINE line=%s",line.c_str());++bench_walks_done;continue;}
+                w.active=true;bench_waitguard=w;
+                HPVR_LOGI("[hpvr.bench.waitguard] status=START %s",line.c_str());break;
+            }
+            if(verb=="health"){unsigned h=0;if(words>>h)state.scene.BenchHealth(h);else HPVR_LOGE("[hpvr.bench.health] status=BAD_LINE line=%s",line.c_str());continue;}
+            if(verb=="frogroll"){std::string mode;words>>mode;state.scene.BenchFrogRoll(mode=="force");continue;}  // force|retail
+            if(verb=="beans"){  // beans <n> adds, beans =<n> sets
+                std::string value;words>>value;const bool set=!value.empty()&&value[0]=='=';
+                const std::string digits=set?value.substr(1):value;char* end=nullptr;
+                const long n=std::strtol(digits.c_str(),&end,10);
+                if(!digits.empty()&&end&&*end==0)state.scene.BenchBeans(static_cast<int>(std::clamp(n,-1000000L,1000000L)),set);
+                continue;
+            }
+            if(verb=="walls"){  // x y z r: non-walkable collision faces near a point
+                std::array<float,3> at{};float r=.5F;
+                if(words>>at[0]>>at[1]>>at[2]){words>>r;state.scene.BenchWalls(at,std::clamp(r,.05F,5.F));}
+                continue;
+            }
+            if(verb=="floors"){  // x z [x z ...]
+                std::vector<float> numbers;for(float v;words>>v;)numbers.push_back(v);
+                std::vector<std::array<float,2>> points;for(std::size_t i=0;i+1<numbers.size();i+=2)points.push_back({numbers[i],numbers[i+1]});
+                state.scene.BenchFloors(points);continue;
+            }
+            if(verb=="walkto"||verb=="route"){  // x z [timeout] | x1 z1 x2 z2 ...
+                std::vector<float> numbers;for(float v;words>>v;)numbers.push_back(v);
+                std::vector<std::array<float,2>> points;
+                float timeout=hpvr::quest::bench_probes::Walker::kDefaultTimeout;
+                if(verb=="walkto"&&(numbers.size()==2||numbers.size()==3)){points.push_back({numbers[0],numbers[1]});if(numbers.size()==3)timeout=numbers[2];}
+                if(verb=="route"&&numbers.size()>=2&&numbers.size()%2==0)for(std::size_t i=0;i<numbers.size();i+=2)points.push_back({numbers[i],numbers[i+1]});
+                if(points.empty()){HPVR_LOGE("[hpvr.bench.walk] status=BAD_LINE line=%s",line.c_str());++bench_walks_done;continue;}
+                const auto body=state.locomotion.CapsuleCenter();
+                HPVR_LOGI("[hpvr.bench.walk] status=START legs=%zu from=%.2f,%.2f,%.2f first=%.2f,%.2f timeout_s=%.0f menu=%u cutscene=%u",points.size(),
+                    body[0],body[1],body[2],points[0][0],points[0][1],timeout,state.scene.IsFrontEndVisible(),state.scene.IsCutscenePlaying());
+                bench_walker.Start(std::move(points),timeout);break;
+            }
+            if(verb=="waitnear"){
+                float ref=0;BenchWaitNear w{};
+                if(!(words>>ref>>w.x>>w.z>>w.dist)){HPVR_LOGE("[hpvr.bench.waitnear] status=BAD_LINE line=%s",line.c_str());++bench_walks_done;continue;}
+                if(float timeout=0;words>>timeout)w.timeout=timeout;
+                w.active=true;w.mover=static_cast<std::int32_t>(ref);bench_waitnear=w;
+                HPVR_LOGI("[hpvr.bench.waitnear] status=START mover=%d point=%.2f,%.2f dist=%.2f timeout=%.0f",w.mover,w.x,w.z,w.dist,w.timeout);break;
+            }
+            if(verb=="waitboss"){  // the clock holds until Voldemort is beaten (or timeout s)
+                BenchWaitBoss w{};w.active=true;std::string first;words>>first;w.corridor=first=="corridor";  // `waitboss corridor [timeout]`: until CutScene13 ends the block corridor
+                if(const float timeout=std::strtof((w.corridor?[&]{std::string n;words>>n;return n;}():first).c_str(),nullptr);timeout>0)w.timeout=timeout;bench_waitboss=w;
+                HPVR_LOGI("[hpvr.bench.waitboss] status=START mode=%s timeout=%.0f",w.corridor?"corridor":"boss",w.timeout);break;
+            }
+            if(verb=="waitguard"){  // waitguard x z dist timeout guard far|near: hold until the guard is far from / near x z
+                BenchWaitGuard w{};std::string side;
+                if(!(words>>w.x>>w.z>>w.dist>>w.timeout>>w.name>>side)||(side!="far"&&side!="near")){
+                    HPVR_LOGE("[hpvr.bench.waitguard] status=BAD_LINE line=%s",line.c_str());++bench_walks_done;continue;}
+                w.far=side=="far";w.active=true;bench_waitguard=w;
+                HPVR_LOGI("[hpvr.bench.waitguard] status=START guard=%s point=%.2f,%.2f dist=%.2f side=%s timeout=%.0f",w.name.c_str(),w.x,w.z,w.dist,side.c_str(),w.timeout);break;
+            }
+            if(verb=="jumpto"){
+                std::int32_t mover=0;float edge_m=.35F;
+                // `edge=<m>` (anywhere on the line): how far ahead of the capsule centre the run-up looks for the drop
+                // (default 0.35 m). A player jumps from the very lip of a 3.5 m river-stone gap; 0.35 m early is a bot limit.
+                std::string jl=line;
+                if(const auto at=jl.find("edge=");at!=std::string::npos){edge_m=std::clamp(static_cast<float>(std::atof(jl.c_str()+at+5)),.02F,1.F);
+                    const auto end=jl.find(' ',at);jl.erase(at,end==std::string::npos?std::string::npos:end-at);words.str(jl);words.clear();std::string skip;words>>skip;}
+                if(const auto at=jl.find('@');at!=std::string::npos){mover=static_cast<std::int32_t>(std::atoi(jl.c_str()+at+1));words.str(jl.substr(0,at));words.clear();std::string skip;words>>skip;}
+                std::vector<float> numbers;for(float v;words>>v;)numbers.push_back(v);
+                if(numbers.size()<2){HPVR_LOGE("[hpvr.bench.jumpto] status=BAD_LINE line=%s",line.c_str());++bench_walks_done;continue;}
+                const auto body=state.locomotion.CapsuleCenter();
+                bench_jumper={true,numbers.size()>=4,0,numbers[0],numbers[1],numbers.size()>=3?numbers[2]:2.5F,numbers.size()>=4?numbers[3]:0.F,0,body[1]-state.scene.BenchJumpState().half_height,mover};
+                bench_jumper.edge=edge_m;
+                HPVR_LOGI("[hpvr.bench.jumpto] status=START from=%.2f,%.2f,%.2f target=%.2f,%.2f takeoff_m=%.2f floor=%s%.2f mover=%d edge_m=%.2f",body[0],body[1],body[2],
+                    bench_jumper.x,bench_jumper.z,bench_jumper.takeoff,bench_jumper.have_floor?"":"start:",bench_jumper.have_floor?bench_jumper.floor:bench_jumper.start_feet,mover,edge_m);
+                break;
+            }
+            if(verb=="learn"){
+                std::string name;words>>name;const auto spell=std::ranges::find(kBenchSpells,name);
+                if(spell==kBenchSpells.end())HPVR_LOGE("[hpvr.bench.learn] status=UNKNOWN_SPELL spell=%s",name.c_str());
+                else state.scene.BenchLearn(static_cast<GestureSpell>(spell-kBenchSpells.begin()));
+                continue;
+            }
+            std::array<float,3> point{};
+            if(verb=="aim"&&line.find(" class ")!=std::string::npos){  // `aim class <folded class>`: the nearest such actor
+                std::string skip,cls;words>>skip>>cls;
+                if(!state.scene.BenchNearestClass(cls,state.locomotion.CapsuleCenter(),&point)){HPVR_LOGI("[hpvr.bench.aim] status=NO_ACTOR class=%s",cls.c_str());continue;}
+                HPVR_LOGI("[hpvr.bench.aim] status=CLASS class=%s at=%.2f,%.2f,%.2f",cls.c_str(),point[0],point[1],point[2]);
+            }else if(verb=="aim"&&line.find("gnome")!=std::string::npos){  // `aim gnome`: the nearest gnome a Flipendo can still stun
+                if(!state.scene.BenchNearestGnome(state.locomotion.CapsuleCenter(),&point)){HPVR_LOGI("[hpvr.bench.aim] status=NO_GNOME");continue;}
+            }else if(!(words>>point[0]>>point[1]>>point[2])){HPVR_LOGE("[hpvr.bench.command] status=BAD_LINE line=%s",line.c_str());continue;}
+            const unsigned menu=state.scene.IsFrontEndVisible(),cutscene=state.scene.IsCutscenePlaying();
+            if(verb=="teleport"){
+                // x y z = capsule centre (retail Actor.Location); yaw = heading_deg of the pose log at `look 0 0`.
+                float heading=0;const bool turn=static_cast<bool>(words>>heading);
+                if(!state.locomotion.RecenterToCapsule(point,turn?-heading/kDegrees:body_yaw)){
+                    HPVR_LOGE("[hpvr.bench.teleport] status=REJECTED line=%s",line.c_str());continue;}
+                state.scene.ResetMovementContinuity();state.gesture->Reset();
+                if(turn){hpvr::pcvr::SetBenchLook(0,0,8);bench_hold=2;}
+                const auto body=state.locomotion.CapsuleCenter();
+                HPVR_LOGI("[hpvr.bench.teleport] status=DONE body_m=%.2f,%.2f,%.2f heading_at_look0=%.1f menu=%u cutscene=%u",
+                    body[0],body[1],body[2],-state.locomotion.yaw_radians()*kDegrees,menu,cutscene);
+            }else if(verb=="aim"){
+                ViewPose eye{};
+                if(!state.locomotion.MapPose(head_pose,&eye))continue;
+                const float dx=point[0]-eye.position[0],dy=point[1]-eye.position[1],dz=point[2]-eye.position[2];
+                const float flat=std::hypot(dx,dz),length=std::hypot(flat,dy);
+                const float look_yaw=std::remainder(-body_yaw*kDegrees-std::atan2(dx,-dz)*kDegrees,360.0F),pitch=std::atan2(dy,flat)*kDegrees;
+                hpvr::pcvr::SetBenchLook(look_yaw,pitch,length);bench_hold=2;
+                HPVR_LOGI("[hpvr.bench.aim] status=DONE target=%.2f,%.2f,%.2f distance=%.2f look=%.1f,%.1f menu=%u cutscene=%u",
+                    point[0],point[1],point[2],length,look_yaw,pitch,menu,cutscene);
+            }else HPVR_LOGE("[hpvr.bench.command] status=UNKNOWN line=%s",line.c_str());
+        }
+        if(ViewPose eye{};bench_play&&tracking_active&&input_ok&&!recentered&&state.locomotion.MapPose(head_pose,&eye)){
+            const auto act=state.scene.BenchPlayFinale(delta_seconds,state.locomotion.CapsuleCenter(),bench_fed);
+            constexpr float kDegrees=57.2957795F;
+            if(act.aim){
+                const float dx=act.target[0]-eye.position[0],dy=act.target[1]-eye.position[1],dz=act.target[2]-eye.position[2],flat=std::hypot(dx,dz);
+                hpvr::pcvr::SetBenchLook(std::remainder((-state.locomotion.yaw_radians()-std::atan2(dx,-dz))*kDegrees,360.0F),
+                    std::atan2(dy,flat)*kDegrees,std::hypot(flat,dy));
+            }
+            if(act.move!=std::array<float,3>{}){
+                Matrix4 head{};
+                if(BuildRigidTransform(eye,&head)){
+                    const float length=std::max(.001F,std::hypot(head[8],head[10])),fx=-head[8]/length,fz=-head[10]/length;
+                    locomotion_input.move_active=true;locomotion_input.move_x=act.move[2]*fx-act.move[0]*fz;locomotion_input.move_y=act.move[0]*fx+act.move[2]*fz;
+                }
+            }
+            if(act.cast)bench_cast="flipendo";
+        }
+        if(bench_chase_on&&tracking_active&&input_ok&&!recentered){  // `play chase`: look along the pilot's direction
+            bench_chase=state.scene.BenchPlayChase(delta_seconds);
+            if(bench_chase.active){
+                constexpr float kDegrees=57.2957795F;const auto& d=bench_chase.direction;const float flat=std::hypot(d[0],d[2]);
+                hpvr::pcvr::SetBenchLook(std::remainder((-state.locomotion.yaw_radians()-std::atan2(d[0],-d[2]))*kDegrees,360.0F),
+                    std::atan2(d[1],flat)*kDegrees,8);
+            }
+        }else bench_chase={};
+        if(bench_trace&&tracking_active){  // bench-only per-frame trace
+            const auto body=state.locomotion.CapsuleCenter();const auto info=state.scene.BenchJumpState();
+            HPVR_LOGI("[hpvr.bench.trace] body=%.3f,%.3f,%.3f jump=%d climb=%d vy=%.2f air=%.2f,%.2f half=%.2f",body[0],body[1],body[2],info.jump?1:0,info.climb?1:0,info.vy,info.air[0],info.air[1],info.half_height);
+        }
+        if(bench_jumper.active&&tracking_active&&input_ok&&!recentered){  // `jumpto`
+            auto& j=bench_jumper;const auto info=state.scene.BenchJumpState();
+            const bool control=!state.scene.IsCutscenePlaying()&&!state.scene.IsFrontEndVisible()&&!state.scene.IsWorldPaused();
+            const auto body=state.locomotion.CapsuleCenter();
+            std::array<float,3> carried{};if(j.mover)(void)state.scene.BenchMoverDelta(j.mover,&carried);
+            const float dx=j.x+carried[0]-body[0],dz=j.z+carried[2]-body[2],dh=std::hypot(dx,dz);
+            std::array<float,2> stick{};const char* done=nullptr;
+            if(control)j.t+=delta_seconds;
+            if(j.phase==0){  // run-up
+                if(dh>1e-3F)stick={dx/dh,dz/dh};
+                // A player also jumps at the edge: the floor 0.35 m ahead drops away (pad, ledge).
+                bool edge=false;
+                if(dh>.5F&&j.t>.05F){float ahead=0;const std::array<float,3> probe{body[0]+dx/dh*j.edge,body[1],body[2]+dz/dh*j.edge};
+                    edge=!state.scene.BenchFloorAt(probe,&ahead)||ahead<body[1]-info.half_height-.5F;}
+                if(dh<=j.takeoff||edge||j.t>4){state.jump_held=true;j.phase=1;j.t=0;
+                    if(edge)HPVR_LOGI("[hpvr.bench.jumpto] status=EDGE_TAKEOFF pos=%.2f,%.2f,%.2f distance=%.2f",body[0],body[1],body[2],dh);}
+            }else if(j.phase==1){  // A pressed: wait for the take-off
+                if(dh>1e-3F)stick={dx/dh,dz/dh};
+                if(info.jump||info.climb)j.phase=2;else if(j.t>.4F)done="NO_JUMP";
+            }else if(j.phase==2){  // air: AirControl toward the landing point
+                if(info.climb)j.phase=3;
+                else if(!info.jump)done="LANDED";
+                else{
+                    const float ty=(j.have_floor?j.floor+carried[1]:j.start_feet)+info.half_height,g=std::max(.1F,info.gravity);
+                    const float disc=info.vy*info.vy+2*g*(body[1]-ty);
+                    const float left=std::max(.05F,disc>=0?(info.vy+std::sqrt(disc))/g:info.vy/g);
+                    const std::array<float,2> want{dx/left,dz/left},diff{want[0]-info.air[0],want[1]-info.air[1]};
+                    const float dl=std::hypot(diff[0],diff[1]),wl=std::hypot(want[0],want[1]),al=std::hypot(info.air[0],info.air[1]);
+                    const bool along=wl>1e-3F&&al>1e-3F&&(want[0]*info.air[0]+want[1]*info.air[1])>=.9F*wl*al&&wl>=al;
+                    if(along){const float k=std::min(1.F,wl/std::max(.1F,info.air_max))/wl;stick={want[0]*k,want[1]*k};}
+                    else if(dl>.15F)stick={diff[0]/dl,diff[1]/dl};
+                }
+                if(j.t>6)done="TIMEOUT";
+            }else if(!info.climb)done=info.jump?nullptr:"LEDGE_GRAB";
+            if(j.phase==3&&info.jump&&!info.climb)j.phase=2;  // the grab let go: falling again
+            if(done){
+                float floor=0;const bool ground=state.scene.BenchFloorAt(body,&floor);
+                HPVR_LOGI("[hpvr.bench.jumpto] status=%s pos=%.2f,%.2f,%.2f target=%.2f,%.2f miss_m=%.2f floor=%s%.2f seconds=%.2f",done,body[0],body[1],body[2],
+                    j.x,j.z,dh,ground?"":"NONE:",floor,j.t);
+                j={};++bench_walks_done;
+            }else if(control&&(stick[0]!=0||stick[1]!=0)){
+                ViewPose eye{};Matrix4 head{};
+                if(state.locomotion.MapPose(head_pose,&eye)&&BuildRigidTransform(eye,&head)){
+                    const float length=std::max(.001F,std::hypot(head[8],head[10])),fx=-head[8]/length,fz=-head[10]/length;
+                    locomotion_input.move_active=true;locomotion_input.move_x=stick[1]*fx-stick[0]*fz;locomotion_input.move_y=stick[0]*fx+stick[1]*fz;
+                    if(j.phase==0&&dh>1e-3F){constexpr float kDegrees=57.2957795F;
+                        hpvr::pcvr::SetBenchLook(std::remainder((-state.locomotion.yaw_radians()-std::atan2(dx,-dz))*kDegrees,360.0F),0,8);}
+                }
+            }
+        }
+        if(bench_waitguard.active&&!bench_waitguard.m22&&tracking_active&&input_ok&&!recentered){  // `waitguard`
+            auto& w=bench_waitguard;w.t+=delta_seconds;const auto guards=state.scene.BenchGuards();
+            const auto it=std::ranges::find_if(guards,[&](const auto& g){return g.name==w.name;});
+            const float d=it!=guards.end()?std::hypot(it->scene[0]-w.x,it->scene[2]-w.z):0;
+            const bool known=it!=guards.end(),ok=known&&(w.far?d>w.dist:d<w.dist);
+            if(!known||ok||w.t>=w.timeout){
+                HPVR_LOGI("[hpvr.bench.waitguard] status=%s guard=%s pos=%.2f,%.2f,%.2f mode=%s distance=%.2f seconds=%.2f",!known?"NO_GUARD":ok?(w.far?"FAR":"NEAR"):"TIMEOUT",
+                    w.name.c_str(),known?it->scene[0]:0,known?it->scene[1]:0,known?it->scene[2]:0,known?it->mode.c_str():"-",d,w.t);
+                w={};++bench_walks_done;
+            }
+        }
+        {static unsigned bench_last_health=0;const unsigned health=state.scene.BenchHealthNow();  // every health change
+            if(health!=bench_last_health){const auto body=state.locomotion.CapsuleCenter();
+                HPVR_LOGI("[hpvr.bench.hurt] health=%u from=%u body=%.2f,%.2f,%.2f",health,bench_last_health,body[0],body[1],body[2]);bench_last_health=health;}}
+        if(bench_guardlog>0&&(bench_guardlog_t-=delta_seconds)<=0){bench_guardlog_t=bench_guardlog;  // `guardlog`
+            const auto body=state.locomotion.CapsuleCenter();
+            for(const auto& g:state.scene.BenchGuards())if(g.active)
+                HPVR_LOGI("[hpvr.bench.guard] name=%s pos=%.2f,%.2f,%.2f mode=%s harry_m=%.2f",g.name.c_str(),g.scene[0],g.scene[1],g.scene[2],g.mode.c_str(),
+                    std::hypot(g.scene[0]-body[0],g.scene[2]-body[2]));
+        }
+        if(bench_waitnear.active&&tracking_active&&input_ok&&!recentered){  // `waitnear`
+            auto& w=bench_waitnear;std::array<float,3> carried{};const bool known=w.mover==0||state.scene.BenchMoverDelta(w.mover,&carried);  // ref 0: a fixed point (Harry rides a pad to it)
+            const auto body=state.locomotion.CapsuleCenter();const float d=std::hypot(w.x+carried[0]-body[0],w.z+carried[2]-body[2]);
+            w.t+=delta_seconds;
+            if(!known||d<=w.dist||w.t>=w.timeout){
+                HPVR_LOGI("[hpvr.bench.waitnear] status=%s mover=%d point_now=%.2f,%.2f,%.2f body=%.2f,%.2f,%.2f distance=%.2f seconds=%.2f",
+                    !known?"NO_MOVER":d<=w.dist?"NEAR":"TIMEOUT",w.mover,w.x+carried[0],carried[1],w.z+carried[2],body[0],body[1],body[2],d,w.t);
+                w={};++bench_walks_done;
+            }
+        }
+        if(bench_waitboss.active){  // `waitboss`
+            auto& w=bench_waitboss;w.t+=delta_seconds;const bool flip=state.scene.BenchCorridorActive();w.seen|=flip;
+            const bool won=w.corridor?w.seen&&!flip&&!state.scene.IsCutscenePlaying():state.scene.BenchBossDefeated();
+            if(won||w.t>=w.timeout){HPVR_LOGI("[hpvr.bench.waitboss] status=%s mode=%s seconds=%.1f",won?"DONE":"TIMEOUT",w.corridor?"corridor":"boss",w.t);w={};++bench_walks_done;}
+        }
+        if(bench_waitguard.active&&bench_waitguard.m22&&tracking_active&&input_ok&&!recentered){  // `waitguard`
+            auto& w=bench_waitguard;const auto body=state.locomotion.CapsuleCenter();
+            std::array<float,3> at{};std::string mode;bool sees=false;
+            bool known=w.kind==4||state.scene.BenchGuardQuery(w.name,&at,&mode,&sees,body);
+            float quiet=99;  // kind 4: the smallest time to a bite over the listed heads
+            if(w.kind==4){std::stringstream names(w.name);for(std::string one;std::getline(names,one,',');){const float q=state.scene.BenchPlantQuiet(one);
+                if(q<0){known=false;break;}quiet=std::min(quiet,q);}mode="quiet="+std::to_string(quiet);}
+            const float d=w.harry?std::hypot(at[0]-body[0],at[2]-body[2]):std::hypot(at[0]-w.x,at[2]-w.z);
+            if(!state.scene.IsCutscenePlaying()&&!state.scene.IsFrontEndVisible())w.t+=delta_seconds;
+            const bool met=known&&(w.kind==0?d>=w.dist:w.kind==1?d<=w.dist:w.kind==2?mode==w.mode:w.kind==4?quiet>=w.dist:!sees);
+            if(!known||met||w.t>=w.timeout){
+                HPVR_LOGI("[hpvr.bench.waitguard] status=%s guard=%s mode=%s pos=%.2f,%.2f,%.2f distance=%.2f sees=%d body=%.2f,%.2f,%.2f seconds=%.2f",
+                    !known?"NO_GUARD":met?"MET":"TIMEOUT",w.name.c_str(),mode.c_str(),at[0],at[1],at[2],d,sees?1:0,body[0],body[1],body[2],w.t);
+                w={};++bench_walks_done;
+            }
+        }
+        if(bench_walker.active()&&tracking_active&&input_ok&&!recentered){  // walkto / route: the stick, as a player would
+            using hpvr::quest::bench_probes::WalkStatus;
+            const bool control=!state.scene.IsCutscenePlaying()&&!state.scene.IsFrontEndVisible()&&!state.scene.IsWorldPaused();
+            const auto body=state.locomotion.CapsuleCenter();
+            const auto target=bench_walker.target();
+            const auto walk=bench_walker.Step(body,delta_seconds,control);
+            ViewPose eye{};Matrix4 head{};
+            if(walk.status==WalkStatus::walking){
+                if(control&&state.locomotion.MapPose(head_pose,&eye)&&BuildRigidTransform(eye,&head)){
+                    constexpr float kDegrees=57.2957795F;
+                    const float length=std::max(.001F,std::hypot(head[8],head[10])),fx=-head[8]/length,fz=-head[10]/length;
+                    const float dx=walk.direction[0],dz=walk.direction[1];
+                    locomotion_input.move_active=true;locomotion_input.move_x=dz*fx-dx*fz;locomotion_input.move_y=dx*fx+dz*fz;
+                    hpvr::pcvr::SetBenchLook(std::remainder((-state.locomotion.yaw_radians()-std::atan2(dx,-dz))*kDegrees,360.0F),0,8);
+                }
+            }else{
+                HPVR_LOGI("[hpvr.bench.walk] status=%s leg=%zu/%zu pos=%.2f,%.2f,%.2f target=%.2f,%.2f distance=%.2f seconds=%.1f control_s=%.1f menu=%u cutscene=%u%s",
+                    hpvr::quest::bench_probes::WalkStatusName(walk.status),walk.leg+1,walk.legs,body[0],body[1],body[2],target[0],target[1],
+                    walk.distance,walk.leg_seconds,walk.control_seconds,state.scene.IsFrontEndVisible(),state.scene.IsCutscenePlaying(),walk.finished?" end=1":"");
+                if(walk.finished)++bench_walks_done;
+            }
+        }
+        hpvr::pcvr::ReportBenchWalk(bench_walks_done);
+        if(tracking_active&&input_ok)state.scene.BenchProbeTick(delta_seconds);  // [hpvr.bench.pickup]
+        if(tracking_active&&input_ok)state.scene.BenchGuardTick(delta_seconds,state.locomotion.CapsuleCenter(),bench_guard_period);
+#endif
         if (input_ok && (state.scene.IsCutscenePlaying() || state.scene.IsFrontEndVisible())) {
             locomotion_input = {};
             wand_tracked = false;
@@ -1807,6 +2314,12 @@ bool XrVulkanSmoke::RenderFrame() {
         state.scene.UpdateJumpInput(tracking_active&&state.jump_held,delta_seconds);
         locomotion_input.physics_active=tracking_active&&input_ok&&!recentered&&state.scene.NeedsPhysicsTick()&&
             !state.scene.IsCutscenePlaying()&&!state.scene.IsWorldPaused();
+#ifdef HPVR_DEVELOPER_MAPS
+        // HPVR_BENCH_NOCLIP=1: no gravity, so a ghost camera parked beside an object stays there instead
+        // of dropping Harry through the floor.
+        static const bool bench_noclip=std::getenv("HPVR_BENCH_NOCLIP")!=nullptr;
+        if(bench_noclip)locomotion_input.physics_active=false;
+#endif
         if(!state.scene.WantsGesture())state.gesture->Reset();
         state.gesture->SetGameplayMode(!state.scene.IsGestureLesson());
         state.gesture->SetLessonDifficulty(state.scene.GetVrSettings().relaxed_lesson);
@@ -1834,15 +2347,37 @@ bool XrVulkanSmoke::RenderFrame() {
             wand_tracked = false;
         }
         state.scene.UpdateBasicCast(wand_world,submit_projection&&wand_tracked,basic_held,delta_seconds);
+#ifdef HPVR_BENCH_COMMANDS
+        if(!bench_cast.empty()){
+            const auto name=std::ranges::find(kBenchSpells,bench_cast);
+            if(name==kBenchSpells.end())HPVR_LOGE("[hpvr.bench.cast] status=UNKNOWN_SPELL spell=%s",bench_cast.c_str());
+            else (void)state.scene.BenchCast(static_cast<GestureSpell>(name-kBenchSpells.begin()),wand_world,submit_projection&&wand_tracked);
+        }
+#endif
+#if HPVR_ENABLE_QUIDDITCH_RUNTIME // broom steering and the snitch catch
+        {
+            // The wand hand steers (its pointing direction) and catches (grip
+            // near the presented snitch); trigger boosts, back brakes. Only the
+            // Quidditch map reads these.
+            const auto& q=wand_world.orientation;
+            const std::array<float,3> aim{-2*(q[0]*q[2]+q[3]*q[1]),-2*(q[1]*q[2]-q[3]*q[0]),-(1-2*(q[0]*q[0]+q[1]*q[1]))};
+            const bool hand=submit_projection&&wand_tracked;
+            bool quid_grip=hand&&state.quid_grip_value>.6F,quid_boost=state.trigger_value>.5F,quid_brake=state.brake_held;  // B = brake
+#ifdef HPVR_BENCH_COMMANDS
+            if(bench_chase_on&&bench_chase.active){quid_grip=hand&&bench_chase.grip;quid_boost=bench_chase.boost;quid_brake=bench_chase.brake;}
+#endif
+            state.scene.UpdateQuidditchHands(aim,wand_world.position,hand,quid_grip,quid_boost,quid_brake);
+        }
+#endif
         if(!state.gesture->SelectSpell(state.scene.ActiveGestureSpell()))state.gesture->Reset();
         state.gesture->SetLessonRound(state.scene.LessonRound());
         std::array<float,3> voice_point{};
         const bool voice_allowed=submit_projection&&tracking_active&&wand_tracked&&
             state.scene.VoiceCaptureAllowed();
         const auto target=voice_allowed?state.scene.VoiceTarget(&voice_point):0;
-        const auto voice_spell=state.scene.ActiveGestureSpell()==GestureSpell::Alohomora?
-            VoiceSpell::Alohomora:state.scene.ActiveGestureSpell()==GestureSpell::Wingardium?
-            VoiceSpell::Wingardium:VoiceSpell::Flipendo;
+        const auto active_spell=state.scene.ActiveGestureSpell();
+        // One gesture-to-keyword table (VoiceCaptureAllowed gates unvoiced spells).
+        const auto voice_spell=VoiceSpellForGesture(active_spell).value_or(VoiceSpell::Flipendo);
         if(target!=state.voice_target||voice_spell!=state.voice_spell){
             state.voice_spell=voice_spell;
             state.voice_target=target;state.voice_target_point=voice_point;
@@ -1885,6 +2420,8 @@ bool XrVulkanSmoke::RenderFrame() {
         if(before_first_person!=state.cinematic_first_person)state.cinematic_reference_valid=false;
         state.scene.UpdateExitTracking(head_pose,state.cinematic_reference,tracking_active&&state.cinematic_reference_valid);
         state.scene.Advance(delta_seconds);
+        state.scene.AdvanceCutscenePresentation(delta_seconds);
+        ApplyHaptics(state);
         // Apply the actor's final position on this same frame, avoiding a flash
         // back to the old seated VR body when the exit camera is released.
         std::array<float,3> final_position{},transport{};float final_yaw=0;
@@ -1910,7 +2447,7 @@ bool XrVulkanSmoke::RenderFrame() {
         const bool reanchor=cinematic_camera_active&&(!state.cinematic_reference_valid||
             cinematic_first_person!=state.cinematic_first_person);
         if(reanchor){
-            state.cinematic_reference=head_pose;state.cinematic_reference_valid=true;
+            state.cinematic_reference=LevelHeadReference(head_pose);state.cinematic_reference_valid=true;  // the horizon never inherits a tilted head
         }else if(!cinematic_camera_active)state.cinematic_reference_valid=false;
         if(cinematic_first_person!=state.cinematic_first_person)
             HPVR_LOGI("[hpvr.quest.camera] first_person=%u menu=LIVE rig=SCRIPTED_6DOF",cinematic_first_person?1U:0U);
@@ -2126,6 +2663,7 @@ bool XrVulkanSmoke::RenderFrame() {
             state.scene.RecordFrontDraw(command_buffer,view_projections[eye]);
         };
         clear_color.float32[3] = 1.0F;
+        if(submit_projection&&scene_visible)state.scene.RecordLightmapUpdates(command_buffer);
         for (std::uint32_t eye = 0; submit_projection && eye < kViewCount;
              ++eye) {
             const double eye_cpu_start=ThreadMs();
@@ -2247,7 +2785,7 @@ bool XrVulkanSmoke::RenderFrame() {
     const auto& anchor=state.startup_pose;
     startup.pose.orientation={anchor.orientation[0],anchor.orientation[1],anchor.orientation[2],anchor.orientation[3]};
     startup.pose.position={anchor.position[0],anchor.position[1],anchor.position[2]};startup.size={2.8F,2.1F};
-    const bool show_startup=!scene_visible&&state.startup_anchor_valid&&state.startup_swapchain!=XR_NULL_HANDLE;
+    const bool show_startup=!scene_visible&&!state.level_info_future.valid()&&state.startup_anchor_valid&&state.startup_swapchain!=XR_NULL_HANDLE;
     ViewPose icon_pose{};
     const bool show_loading_icon=show_startup&&state.loading_icon_swapchain!=XR_NULL_HANDLE&&
         BuildLoadingIconPose(anchor,&icon_pose);
@@ -2343,6 +2881,28 @@ bool XrVulkanSmoke::RenderFrame() {
 bool XrVulkanSmoke::IsRunning() const {
     return state_->running;
 }
+#if defined(_WIN32)
+// PCVR: the model ships beside the executable and Windows owns microphone
+// privacy (Settings > Privacy > Microphone); a denied device fails capture.
+void XrVulkanSmoke::UpdateVoicePlatform(const std::filesystem::path& model_directory){
+    auto& s=*state_;
+    if(s.session_state!=XR_SESSION_STATE_FOCUSED||!IsRunning())s.voice.SetListening({});
+    const bool enabled=s.scene.GetVrSettings().voice_cast;
+    const bool request=enabled&&!s.voice_was_enabled;
+    s.voice_was_enabled=enabled;
+    const double now=WallMs();
+    if(!request&&now-s.voice_platform_poll<500)return;
+    s.voice_platform_poll=now;
+    s.voice_permission=true;
+    if(!s.voice_configured&&enabled&&!model_directory.empty())s.voice_configured=s.voice.Configure(model_directory);
+    s.scene.SetVoiceStatus(static_cast<unsigned>(s.voice.status()));
+    const auto microphone_error=s.voice.microphone_error();
+    if(microphone_error!=s.voice_last_error){
+        s.voice_last_error=microphone_error;
+        HPVR_LOGI("[hpvr.quest.voice] status=MICROPHONE_STATE error=%d",microphone_error);
+    }
+}
+#else
 void XrVulkanSmoke::UpdateVoicePlatform(ANativeActivity* activity){
     auto& s=*state_;
     if(s.session_state!=XR_SESSION_STATE_FOCUSED||!IsRunning())s.voice.SetListening({});
@@ -2397,6 +2957,7 @@ void XrVulkanSmoke::UpdateVoicePlatform(ANativeActivity* activity){
             static_cast<unsigned long long>(d.errors),static_cast<unsigned long long>(d.decoder_errors),d.last_error);
     }
 }
+#endif
 bool XrVulkanSmoke::ConsumeCommunityRequest(){return state_->scene.ConsumeCommunityRequest();}
 
 bool XrVulkanSmoke::HasSession() const {

@@ -601,7 +601,9 @@ Bytes make_p8_texture_package(std::uint16_t package_version = 76, int wet_source
     append_compact(texture_payload, none);
     append_compact(texture_payload, 1);
     const auto skip_offset_patch = texture_payload.size();
-    append_u32(texture_payload, 0);
+    // v61 lazy arrays carry no skip offset (GenFX.utx).
+    const bool lazy_skip_offset = package_version >= 62;
+    if (lazy_skip_offset) append_u32(texture_payload, 0);
     append_compact(texture_payload, 4);
     for (const std::uint8_t index : std::array<std::uint8_t, 4>{0, 1, 2, 3}) {
         append_u8(texture_payload, index);
@@ -612,7 +614,7 @@ Bytes make_p8_texture_package(std::uint16_t package_version = 76, int wet_source
     append_u8(texture_payload, 1);
     append_u8(texture_payload, 1);
     const auto texture_offset = bytes.size();
-    patch_u32(texture_payload,
+    if (lazy_skip_offset) patch_u32(texture_payload,
               skip_offset_patch,
               static_cast<std::uint32_t>(
                   texture_offset + after_mip_data));
@@ -697,6 +699,7 @@ Bytes make_level_package(bool imported_actor = false,
         "Rotation", "Vector", "Rotator", "PlayerStart0",
         "CutCast", "CutLoc", "cast", "Locs",
         "stationData", "Destination", "HPath_A", "HPath_A0",
+        "Emote", "Emotes", "talk_neg", "trans2talk1",
     };
     Bytes bytes = make_header(package_version);
     const auto name_offset = bytes.size();
@@ -1675,6 +1678,32 @@ void actor_visual_census_decodes_station_routes() {
     check(4,0,false,false);check(-1,0,false,false);check(0,5,false,false);check(0,0,true,false);
 }
 
+// Emotes[] entries keep their name and three animations.
+void actor_visual_census_decodes_emotes() {
+    const TemporaryGraphRoot files;
+    auto check=[&](Bytes emote,bool decoded,std::string_view name,std::string_view start,std::string_view loop){
+        Bytes properties;append_compact(properties,29);append_u8(properties,0x5a);
+        append_compact(properties,28);append_u8(properties,static_cast<std::uint8_t>(emote.size()));
+        properties.insert(properties.end(),emote.begin(),emote.end());append_compact(properties,0);
+        const auto path=files.write("maps/Emote.unr",make_level_package(false,false,76,false,false,false,properties));
+        const auto census=hpvr::wand::inspect_hp1_actor_visuals(path);
+        expect(census.status==Hp1ProfileStatus::ok,"unknown or known emote layouts never reject the level");
+        const auto& property=census.actors.front().serialized_properties.front();
+        expect(property.emote.has_value()==decoded&&property.value==emote,"emote keeps raw bytes");
+        if(!decoded)return;
+        expect(property.text_value==name&&property.emote->start_anim==start&&
+               property.emote->loop_anim==loop&&property.emote->stop_anim.empty(),"emote field order");
+    };
+    Bytes neg{8,'T','A','L','K','N','E','G',0};append_compact(neg,0);append_compact(neg,30);append_compact(neg,0);
+    check(neg,true,"TALKNEG","","talk_neg");
+    Bytes standard{9,'s','t','a','n','d','a','r','d',0};append_compact(standard,31);append_compact(standard,30);append_compact(standard,0);
+    check(standard,true,"standard","trans2talk1","talk_neg");
+    Bytes truncated{8,'T','A','L','K','N','E','G',0};append_compact(truncated,0);
+    check(truncated,false,"","","");
+    Bytes trailing=neg;trailing.push_back(0);
+    check(trailing,false,"","","");
+}
+
 void actor_visual_census_decodes_string_encodings() {
     const TemporaryGraphRoot files;
     auto check = [&](int count, Bytes payload, std::string_view expected, bool valid) {
@@ -2211,6 +2240,18 @@ void p8_texture_decoder_validates_mips_palette_and_rgba() {
                    std::ranges::equal(legacy_texture.rgba8, expected),
                "P8 decoder covers each observed v62+ texture layout");
     }
+    // v61 (Textures/GenFX.utx) mips have no lazy skip offset.
+    {
+        const auto v61 = hpvr::wand::load_hp1_p8_texture(
+            files.write("textures/Synthetic61.utx", make_p8_texture_package(61)), 1);
+        expect(v61.status == Hp1ProfileStatus::ok && v61.package_version == 61 &&
+                   std::ranges::equal(v61.rgba8, expected),
+               "P8 decoder reads the v61 lazy-array layout without skip offsets");
+        const auto v60 = hpvr::wand::load_hp1_p8_texture(
+            files.write("textures/Synthetic60.utx", make_p8_texture_package(60)), 1);
+        expect(v60.status == Hp1ProfileStatus::unsupported_package,
+               "P8 decoder still rejects packages older than v61");
+    }
 
     const auto wrong_export = hpvr::wand::load_hp1_p8_texture(package, 2);
     expect(wrong_export.status == Hp1ProfileStatus::invalid_profile,
@@ -2416,6 +2457,7 @@ int main() {
     actor_visual_census_accepts_empty_cutscene_aliases();
     actor_visual_census_decodes_string_encodings();
     actor_visual_census_decodes_station_routes();
+    actor_visual_census_decodes_emotes();
     model_census_decodes_only_bounded_collection_framing();
     skeletal_mesh_census_decodes_exact_ue1_framing();
     bsp_topology_decodes_and_validates_active_cross_indices();

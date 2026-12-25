@@ -251,7 +251,8 @@ struct GridVisualRestoreStats {std::uint32_t movers=0,vertices=0,texture_layers_
         for(const auto& candidate:census.actors)if(candidate.actor_reference==door->actor_reference){
             if(actor)return false;actor=&candidate;
         }
-        if(!actor||AsciiFold(actor->qualified_class_name)!="engine.gridmover")return false;
+        if(!actor||(AsciiFold(actor->qualified_class_name)!="engine.gridmover"&&
+            AsciiFold(actor->qualified_class_name)!="engine.gridmover2"))return false;  // GridMover2
         std::int32_t brush=0;bool brush_seen=false;
         for(const auto& property:actor->serialized_properties)if(AsciiFold(property.name)=="brush"){
             if(brush_seen||!property.object_reference_serialized||property.object_reference<=0)return false;

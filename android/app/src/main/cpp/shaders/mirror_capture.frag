@@ -13,6 +13,8 @@ void main(){
     if(side<0.005||(flags&0x04000001u)!=0u)discard;
     vec4 texel=texture(textures,vec3(uv,float(layer)));
     if((flags&2u)!=0u&&texel.a<0.5)discard;
-    vec3 lighting=has_lightmap!=0u?texture(lightmaps,lightmap_uv).rgb:light;
-    color=vec4(pow(max(texel.rgb*lighting,vec3(0))*1.35,vec3(.92)),1);
+    if((flags&0x80000000u)!=0u){color=vec4(texel.rgb,(flags&4u)!=0u?dot(texel.rgb,vec3(1.0/3.0)):1.0);return;}  // unlit faces, as in hogwarts.frag
+    vec4 baked=texture(lightmaps,lightmap_uv);
+    vec3 lighting=has_lightmap!=0u?baked.rgb*(baked.a>.75?1.0:2.0):light;  // same range and exposure as the room
+    color=vec4(pow(max(texel.rgb*lighting,vec3(0))*1.75,vec3(.92)),(flags&4u)!=0u?clamp(dot(texel.rgb*lighting,vec3(1.0/3.0)),0.0,1.0):1.0);
 }

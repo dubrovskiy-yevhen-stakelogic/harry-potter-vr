@@ -7,6 +7,22 @@
 #include <fstream>
 int main(int argc,char** argv) {
  if(argc<2)return 2;
+ if(argc==3 && std::string(argv[2])=="--actors") {
+  const auto census=hpvr::wand::inspect_hp1_actor_visuals(argv[1]);
+  if(census.status!=hpvr::wand::Hp1ProfileStatus::ok){std::cerr<<census.error;return 4;}
+  for(const auto& a:census.actors){
+   std::cout<<"actor="<<a.actor_reference<<" class="<<a.qualified_class_name<<" name="<<a.object_name
+    <<" tag="<<a.tag<<" event="<<a.event<<" state="<<a.initial_state<<'\n';
+   for(const auto& p:a.serialized_properties){
+    std::cout<<"  "<<p.name<<"["<<p.array_index<<"] text="<<p.text_value<<" ref="<<p.object_reference;
+    if(p.boolean_value_serialized)std::cout<<" bool="<<p.boolean_value;
+    std::cout<<" path=";for(const auto& s:p.object_path)std::cout<<s<<'.';
+    std::cout<<" hex=";for(auto b:p.value)std::cout<<std::hex<<std::setw(2)<<std::setfill('0')<<int(b);
+    std::cout<<std::dec<<'\n';
+   }
+  }
+  return 0;
+ }
  if(argc==3 && std::string(argv[2])=="--navigation") {
   const auto navigation=hpvr::wand::inspect_hp1_navigation(argv[1]);
   if(navigation.status!=hpvr::wand::Hp1ProfileStatus::ok){std::cerr<<navigation.error;return 4;}

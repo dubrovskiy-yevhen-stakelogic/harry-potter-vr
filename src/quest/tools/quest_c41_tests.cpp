@@ -25,7 +25,7 @@ int main(int argc,char** argv){try{
     Check41(front.vr.casting_mode==CastingMode::Classic&&!front.vr.voice_cast,"classic option and independent voice default");
     front.selection=6;front.Input(0,false,false);front.Input(0,true,false);
     Check41(front.vr.refresh_rate==120,"cycle supported refresh modes");
-    front.screen=FrontScreen::Main;front.selection=4;
+    front.screen=FrontScreen::Main;front.selection=4;front.level_ui.unlocks.unlock_all=true; // Locks: quest_level_select_tests.
     front.Input(0,false,false);front.Input(0,true,false);Check41(front.screen==FrontScreen::Levels,"level menu");
     front.selection=1;front.Input(0,false,false);front.Input(0,true,false);
     Check41(front.selected_map==1&&front.screen==FrontScreen::LevelSlots,"fresh second level slot selection");

@@ -32,6 +32,17 @@ wand::Hp1ActorVisualCensus Fixture(){
     c.actors[9].serialized_properties={route};return c;
 }
 }
+// Bounds and normal of a hand-made triangle.
+void RefreshTriangle(hpvr::quest::CollisionTriangle& triangle){
+    using namespace hpvr::quest;
+    triangle.minimum=triangle.maximum=triangle.vertices[0];
+    for(const auto& p:triangle.vertices)for(unsigned axis=0;axis<3;++axis){
+        triangle.minimum[axis]=std::min(triangle.minimum[axis],p[axis]);
+        triangle.maximum[axis]=std::max(triangle.maximum[axis],p[axis]);
+    }
+    if(!NormalizeVector(CrossVector(SubtractVector(triangle.vertices[1],triangle.vertices[0]),
+        SubtractVector(triangle.vertices[2],triangle.vertices[0])),&triangle.normal))triangle.normal={0,0,0};
+}
 int main(){try{
     unsigned checks=0;
     const auto check=[&](bool value,const char* message){++checks;if(!value)throw std::runtime_error(message);};
@@ -148,7 +159,7 @@ int main(){try{
         std::vector<CollisionTriangle> wall(2);
         wall[0].vertices={{{-1,0,-5},{-1,5,-5},{-1,5,5}}};
         wall[1].vertices={{{-1,0,-5},{-1,5,5},{-1,0,5}}};
-        for(auto& t:wall)prop_orientation_restore::Refresh(t);
+        for(auto& t:wall)RefreshTriangle(t);
         const std::array<float,3> approach{-3,.65F,0};
         PrepareChallengeBeanEmission(bean,chest,wall,&approach);
         check(std::abs(bean.emission[0])<.5F&&bean.emission[1]>2,
@@ -221,7 +232,7 @@ int main(){try{
         std::vector<CollisionTriangle> floor(2);
         floor[0].vertices={{{-10,0,-10},{10,0,10},{10,0,-10}}};
         floor[1].vertices={{{-10,0,-10},{-10,0,10},{10,0,10}}};
-        for(auto& triangle:floor)prop_orientation_restore::Refresh(triangle);
+        for(auto& triangle:floor)RefreshTriangle(triangle);
         auto graph_copy=duel_graph;
         check(malfoy::Activate(physical.motion,physical.config,{}),"physical duel activates");
         bool landed=false;

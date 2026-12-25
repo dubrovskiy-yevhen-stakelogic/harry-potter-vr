@@ -37,7 +37,7 @@ float CloseCharmsDoors(std::vector<DoorDraw>& doors,std::string_view tag,bool re
 }
 float CloseCharmsEntryDoors(std::vector<DoorDraw>& doors){return CloseCharmsDoors(doors,"openclosedoor");}
 struct CharmsRuntime {
-    std::array<charms::LessonMetadata,2> lessons;
+    std::array<charms::LessonMetadata,charms::kLessonSpellCount> lessons;
     charms::LessonSession lesson;
     int active_lesson=-1;
     float lesson_wait=0;
@@ -83,8 +83,8 @@ void UpdateCharmsPickupAttachments(const CharmsRuntime& charms,const std::vector
 bool ValidateCharmsSceneLayout(const ChallengeRuntime& challenge,const CharmsRuntime& charms,
     std::size_t doors,std::size_t fixtures,const std::vector<CharacterDraw>& characters){
     if(!challenge.graph.healthy()||doors!=58||challenge.scenes.size()!=23||
-        charms.blocks.size()!=7||charms.valid_plates.size()!=9||!fixtures||characters.size()!=12||
-        !std::ranges::all_of(charms.lessons,[](const auto& lesson){return lesson.valid;}))return false;
+        charms.blocks.size()!=7||charms.valid_plates.size()!=9||!fixtures||characters.size()!=14/*E3Draco0, E3Crabbe0*/||
+        !charms.lessons[0].valid||!charms.lessons[1].valid)return false;
     for(const auto reference:{1117,1196,1225,2237})
         if(std::ranges::count_if(characters,[&](const auto& actor){
             return actor.actor_reference==reference&&!actor.clips.empty();})!=1)return false;
@@ -148,20 +148,36 @@ void AppendCharmsCollision(CharmsRuntime& charms,std::vector<CollisionTriangle>&
         block.collision_count=triangles.size()-block.collision_first;
     }
 }
+// Engine.Mover.PostBeginPlay: every mover class, not only AttachMover, calls
+// SetBase(self) on each non-mover actor whose Tag matches its AttachTag,
+// whatever the distance. Census order stands in for PostBeginPlay order, so a
+// child claimed twice (Fountainwater: AttachMover0, then Mover14) keeps the last.
+std::map<std::int32_t,std::int32_t> LoadMoverAttachments(const wand::Hp1ActorVisualCensus& census){
+    std::map<std::int32_t,std::int32_t> result;
+    const auto mover=[](const std::string& cls){return cls.starts_with("engine.")&&cls.ends_with("mover");};
+    for(const auto& actor:census.actors){
+        if(!mover(AsciiFold(actor.qualified_class_name)))continue;
+        const auto* tag=charms::detail::Property(actor.serialized_properties,"AttachTag");
+        if(!tag||!tag->text_value_serialized||tag->text_value.empty()||AsciiFold(tag->text_value)=="none")continue;
+        for(const auto& attached:census.actors)
+            if(attached.actor_reference!=actor.actor_reference&&!mover(AsciiFold(attached.qualified_class_name))&&
+               AsciiFold(attached.tag)==AsciiFold(tag->text_value))
+                result.insert_or_assign(attached.actor_reference,actor.actor_reference);
+    }
+    return result;
+}
 bool LoadCharmsMetadata(const std::filesystem::path& root,const wand::Hp1ActorVisualCensus& census,
     const hpvr_hp1_player_start_report&,float yaw,const std::vector<ChallengeProp>& props,CharmsRuntime& result,
-    const std::vector<GpuVertex>* vertices=nullptr){
-    result.lessons=charms::LoadLessons(root,census);
-    for(const auto& lesson:result.lessons)if(!lesson.valid){
+    const std::vector<GpuVertex>* vertices=nullptr,bool lessons=true,unsigned expected_blocks=~0U,
+    std::uint32_t required_lessons=charms::RequiredLessons(true)){
+    // ~0U keeps the shipped Lev_Tut3/Lev2_HogFront layouts (7 with lessons, else 1).
+    if(expected_blocks==~0U)expected_blocks=lessons?7U:1U;
+    if(lessons)result.lessons=charms::LoadLessons(root,census,required_lessons);
+    for(unsigned spell=0;spell<result.lessons.size();++spell)if(const auto& lesson=result.lessons[spell];lessons&&!lesson.valid&&(required_lessons&(1U<<spell))){
         HPVR_LOGE("[hpvr.quest.charms] lesson=REJECTED reason=%s",lesson.error.c_str());return false;
     }
+    for(const auto& [child,parent]:LoadMoverAttachments(census))result.prop_attachments.insert_or_assign(child,parent);
     for(const auto& actor:census.actors){
-        if(AsciiFold(actor.qualified_class_name)=="engine.attachmover"){
-            const auto* tag=charms::detail::Property(actor.serialized_properties,"AttachTag");
-            if(tag&&tag->text_value_serialized&&!tag->text_value.empty())
-                for(const auto& attached:census.actors)if(AsciiFold(attached.tag)==AsciiFold(tag->text_value))
-                    result.prop_attachments.emplace(attached.actor_reference,actor.actor_reference);
-        }
         if(AsciiFold(actor.qualified_class_name)!="engine.trigger")continue;
         const auto* proximity=charms::detail::Property(actor.serialized_properties,"ClassProximityType");
         const auto* type=charms::detail::Property(actor.serialized_properties,"TriggerType");
@@ -169,13 +185,14 @@ bool LoadCharmsMetadata(const std::filesystem::path& root,const wand::Hp1ActorVi
            AsciiFold(proximity->object_path.back())=="wingardiumblock"&&type&&type->value.size()==1&&type->value[0]==2)
             result.valid_plates.insert(actor.actor_reference);
     }
+    std::optional<float> class_hold;
     for(const auto& prop:props)if(prop.name=="hprops.wingardiumblock"){
         CharmsBlock block;block.minimum=prop.minimum;block.maximum=prop.maximum;
         const auto actor=std::ranges::find_if(census.actors,[&](const auto& a){return a.actor_reference==prop.reference;});
         if(actor==census.actors.end()||!charms_block::Valid({block.minimum,block.maximum}))return false;
         if(vertices){
             if(!prop.count||prop.first>=vertices->size()||prop.count>vertices->size()-prop.first)return false;
-            block.collision_yaw=yaw+actor->rotation_units[1]*kTau/65536.0F;
+            block.collision_yaw=authored_pose::HeadingYaw(yaw,static_cast<float>(actor->rotation_units[1]));  // the box axes of the drawn block
             auto& box=block.collision_bounds;box.minimum={1e9F,1e9F,1e9F};box.maximum={-1e9F,-1e9F,-1e9F};
             for(std::size_t i=prop.first;i<std::size_t(prop.first)+prop.count;++i){
                 const auto& v=(*vertices)[i];const auto p=RotateYaw({v.position[0],v.position[1],v.position[2]},-block.collision_yaw);
@@ -184,10 +201,23 @@ bool LoadCharmsMetadata(const std::filesystem::path& root,const wand::Hp1ActorVi
             if(!charms_block::Valid(box))return false;
         }
         try{block.maximum_hold_seconds=charms::detail::Number(actor->serialized_properties,"levTime");}
-        catch(const std::exception&){return false;}
+        catch(const std::exception&){
+            // Lev2_Inc_A's blocks keep the class default (HProps.WingardiumBlock,
+            // else HPBase.baseProps); Lev_Tut3 and Lev2_HogFront author levTime.
+            if(!class_hold){
+                for(const auto& [package,name]:std::array<std::pair<const char*,const char*>,2>{{{"system/HProps.u","WingardiumBlock"},{"system/HPBase.u","baseProps"}}}){
+                    try{const auto file=root/package;const auto table=wand::inspect_hp1_package_link_table(file);
+                        class_hold=charms::detail::Number(charms::detail::Class(file,table,name),"levTime");break;}
+                    catch(const std::exception&){}
+                }
+                if(!class_hold){HPVR_LOGE("[hpvr.quest.charms] block=REJECTED reason=NO_LEVTIME");return false;}
+            }
+            block.maximum_hold_seconds=*class_hold;HPVR_LOGI("[hpvr.quest.charms] block=%d levtime=CLASS_DEFAULT seconds=%.2f",prop.reference,*class_hold);
+        }
         if(block.maximum_hold_seconds<=0||block.maximum_hold_seconds>120)return false;
         result.blocks.emplace(prop.reference,std::move(block));
     }
-    HPVR_LOGI("[hpvr.quest.charms] lessons=2 blocks=%zu",result.blocks.size());
-    return result.blocks.size()==7;
+    HPVR_LOGI("[hpvr.quest.charms] lessons=%u blocks=%zu",lessons?static_cast<unsigned>(std::popcount(required_lessons)):0U,result.blocks.size());
+    // The campaign row names the authored block count; 0 accepts the census.
+    return expected_blocks==0||result.blocks.size()==expected_blocks;
 }

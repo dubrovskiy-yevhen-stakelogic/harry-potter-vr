@@ -23,7 +23,7 @@ public final class ImportAccessReceiver extends BroadcastReceiver {
             if (external == null) return;
             File root = new File(external, "HP").getCanonicalFile();
             for (String relative : entries) {
-                if (!relative.matches("(system|Maps|Textures|Sounds|Music|Cache)/[A-Za-z0-9_./-]+")) return;
+                if (!relative.matches("(system|Maps|Textures|Sounds|Music|Cache)/[A-Za-z0-9_. /-]+")) return;
                 for (String part : relative.split("/", -1)) {
                     if (part.isEmpty() || part.equals(".") || part.equals("..")) return;
                 }

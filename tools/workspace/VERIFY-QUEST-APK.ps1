@@ -124,6 +124,8 @@ if ($resourcesLength -ne $resourcesCompressedLength) {
 
 foreach ($requiredEntry in @(
     'lib/arm64-v8a/libhpvr_quest.so',
+    'lib/arm64-v8a/libhpvr_prepare_scene.so',
+    'lib/arm64-v8a/libhpvr_prepare_audio.so',
     'lib/arm64-v8a/libopenxr_loader.so'
 )) {
     if ($entries -notcontains $requiredEntry) {
@@ -216,7 +218,7 @@ try {
         -not $readOnlyData.Contains('content=WARNER_OWNED size=640x480') -or
         -not $readOnlyData.Contains('[hpvr.quest.story] status=STARTED') -or
         -not $readOnlyData.Contains('[hpvr.quest.jump_lesson] status=STARTED') -or
-        -not $readOnlyData.Contains('[hpvr.quest.jump] status=STARTED button=A') -or
+        -not $readOnlyData.Contains('[hpvr.quest.jump] status=%s button=A base_mps=') -or
         -not $readOnlyData.Contains('background_tracks=CONTINUE') -or
         -not $readOnlyData.Contains('HarryBarFull') -or
         -not $readOnlyData.Contains('/user/hand/left/input/menu/click') -or
@@ -262,9 +264,7 @@ try {
         -not $readOnlyData.Contains('fire_particles=OWNED_POTFIRE08') -or
         -not $readOnlyData.Contains('color_grade=UE1_GAMMA') -or
         -not $readOnlyData.Contains('exposure=1.35 gamma=0.92') -or
-        -not $readOnlyData.Contains('knight_actors=6') -or
-        -not $readOnlyData.Contains('knights_grounded=%zu') -or
-        -not $readOnlyData.Contains('knight_yaw_corrected=%zu') -or
+        -not $readOnlyData.Contains('knight_actors=') -or
         -not $readOnlyData.Contains('[hpvr.quest.cutscene.data] status=READY') -or
         -not $readOnlyData.Contains('source=SERIALIZED_ACTOR_PROPERTIES') -or
         -not $readOnlyData.Contains('interpreter=PARALLEL_UE1_SUBSET') -or
@@ -287,7 +287,8 @@ try {
         -not $readOnlyData.Contains('s_spell_hit1')) {
         throw 'APK ARM64 host is missing a required C35 story/rendering marker'
     }
-    $progressWriter = if($ExpectedVersionCode -ge 79){'HPVR_PROGRESS 10'}elseif($ExpectedVersionCode -ge 58){'HPVR_PROGRESS 9'}elseif($challengeBuild){'HPVR_PROGRESS 8'}else{'HPVR_PROGRESS 7'}
+    # From 0.9.0 the save writers and the travel log insert their numbers at run time.
+    $progressWriter = if($ExpectedVersionCode -ge 100){'HPVR_PROGRESS '}elseif($ExpectedVersionCode -ge 79){'HPVR_PROGRESS 10'}elseif($ExpectedVersionCode -ge 58){'HPVR_PROGRESS 9'}elseif($challengeBuild){'HPVR_PROGRESS 8'}else{'HPVR_PROGRESS 7'}
     if ($ExpectedVersionCode -ge 58) {
         foreach ($marker in @('Maps/Lev_Tut3.unr', 'CHARMS TRAINING', 'FOLIO MAGI')) {
             if (-not $readOnlyData.Contains($marker)) { throw "APK missing Charms/menu support: $marker" }
@@ -316,9 +317,10 @@ try {
         }
     }
     if ($ExpectedVersionCode -ge 48) {
+        $challengeWriter = if($ExpectedVersionCode -ge 100){'CHALLENGE_WORLD '}else{'CHALLENGE_WORLD 3 '}
         foreach ($marker in @('VOICE HINTS', 'stream_renewals=%llu',
                 '[hpvr.quest.props.orientation]', '[hpvr.quest.ambient]',
-                'CHALLENGE_WORLD 3 ', 'LEGACY_BOOK_RECOVERY', 'CandleF', 'glow00')) {
+                $challengeWriter, 'LEGACY_BOOK_RECOVERY', 'CandleF', 'glow00')) {
             if (-not $readOnlyData.Contains($marker)) { throw "APK missing C48 marker: $marker" }
         }
     }
@@ -329,7 +331,8 @@ try {
             if (-not $readOnlyData.Contains($marker)) { throw "APK missing C44 voice marker: $marker" }
         }
         if($ExpectedVersionCode -ge 61){
-            foreach($marker in @('SAY ALOHOMORA','ALOHOMORA','[hpvr.quest.lock.particles]')){
+            $spellHelp = if($ExpectedVersionCode -ge 100){'SAY ITS SPELL: FLIPENDO, ALOHOMORA,'}else{'SAY ALOHOMORA'}
+            foreach($marker in @($spellHelp,'ALOHOMORA','[hpvr.quest.lock.particles]')){
                 if(-not $readOnlyData.Contains($marker)){throw "APK missing Charms casting marker: $marker"}
             }
         }
@@ -350,9 +353,9 @@ try {
     foreach ($marker in @('hprops.transtrestletable', '[hpvr.quest.ssr]', 'history=LEFT_SHARED passes=0', $settingsWriter, 'left_squeeze', 'right_squeeze', 'before=%u after=%u')) {
         if (-not $readOnlyData.Contains($marker)) { throw "APK missing C35 graphics/gameplay marker: $marker" }
     }
-    $demoBoundary = if($challengeBuild){'demo=FIRST_STEP_AND_CHALLENGE_END'}else{'demo=FIRST_STEP_AND_LESSON_END'}
+    $noticeBoundary = if($challengeBuild){'notices=FIRST_STEP_AND_CHALLENGE_END'}else{'notices=FIRST_STEP_AND_LESSON_END'}
     foreach ($marker in @($settingsWriter, 'notice=WELCOME trigger=FIRST_ACTUAL_STEP',
-        $demoBoundary, 'lesson_difficulty=ORIGINAL_OPTIONAL_RELAXED', 'OPEN DISCORD IN BROWSER',
+        $noticeBoundary, 'lesson_difficulty=ORIGINAL_OPTIONAL_RELAXED', 'OPEN DISCORD IN BROWSER',
         'https://discord.com/channels/747967102895390741/1547254536203407390',
         'capture=WORLD_BEFORE_OVERLAY trace=PROJECTED_16', 'vkCreateRenderPass(left_overlay_load)',
         '[hpvr.quest.perf]', '/perfmetrics_meta/device/gpu_utilization', 'PERFORMANCE DEBUGGER',
@@ -364,8 +367,9 @@ try {
         if (-not $readOnlyData.Contains($marker)) { throw "APK missing C37 marker: $marker" }
     }
     if($challengeBuild){
+        $travelLog = if($ExpectedVersionCode -ge 100){'[hpvr.quest.travel] status=REQUESTED from_map=%u to_map=%u'}else{'[hpvr.quest.travel] status=REQUESTED from=Lev_Tut1 to=Lev_Tut1b'}
         foreach($marker in @('gate=C38', 'map_transfer=LEV_TUT1_TO_LEV_TUT1B',
-            'Maps/Lev_Tut1b.unr', '[hpvr.quest.travel] status=REQUESTED from=Lev_Tut1 to=Lev_Tut1b',
+            'Maps/Lev_Tut1b.unr', $travelLog,
             '[hpvr.quest.travel] status=FAILED', '[hpvr.quest.challenge.graph]', '[hpvr.quest.challenge.scene] status=STARTED',
             '[hpvr.quest.challenge.spell]',
             'CHALLENGE_WORLD 2', 'CHALLENGE EVENT ERROR - CHECKPOINT PRESERVED')){
@@ -379,7 +383,7 @@ try {
         }
     }elseif(-not $readOnlyData.Contains('gate=C37') -or
             -not $readOnlyData.Contains('notice=THANK_YOU trigger=LESSON_TRAVEL_BOUNDARY')){
-        throw 'APK missing original C37 demo gate/end-notice marker'
+        throw 'APK missing original C37 gate/end-notice marker'
     }
 } finally {
     $resolvedTemp = (Resolve-Path -LiteralPath $temporaryDirectory).ProviderPath

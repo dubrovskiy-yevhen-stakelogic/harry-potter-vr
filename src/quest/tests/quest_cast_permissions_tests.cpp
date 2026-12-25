@@ -22,7 +22,8 @@ void TestMapPermissions() {
               "broom lesson blocks basic, gesture and voice casting");
         Check(MapAllowsSpellInput(kCharmsTrainingMapId,path),"charms permits walking spell paths");
         Check(MapAllowsSpellInput(kHogwartsReturnMapId,path),"return map permits walking spell paths");
-        for (const unsigned map : {5U, 999U, std::numeric_limits<unsigned>::max()}) {
+        Check(MapAllowsSpellInput(kHogwartsGroundsMapId,path),"grounds permits learned walking spells");
+        for (const unsigned map : {static_cast<unsigned>(kQuestMaps.size()) , 999U, std::numeric_limits<unsigned>::max()}) {
             Check(!MapAllowsSpellInput(map, path), "unknown map cannot inherit wand input");
         }
     }
@@ -35,6 +36,7 @@ void TestMapPermissions() {
 }
 
 void TestGameplayParity() {
+    for(unsigned map=0;map<6;++map)Check(HasCharmsSpellProfiles(map)==(map>=3),"learned Alohomora and Wingardium profiles follow all later maps");
     for (unsigned stage = 0; stage <= 64; ++stage) {
         for (const bool complete : {false, true}) {
             Check(BasicSpellGameplayAllowed(0, stage, complete) == (stage < 20 || stage == 23),

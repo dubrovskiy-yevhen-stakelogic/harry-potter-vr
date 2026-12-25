@@ -39,5 +39,9 @@ void main(){
         surface*=vec3(.60,.68,1.0)*max(light,vec3(.45));
         reflection=mix(reflection,surface,.42)+vec3(.032,.037,.05)*glint;
     }
+    if(mirror.panel.w>.5){  // Mirror of Erised: unlit translucent texture over the reflection
+        vec3 texel=texture(textures,vec3(uv,float(layer))).rgb;
+        reflection=texel+reflection*(1.0-texel);
+    }
     color=vec4(reflection,1);
 }

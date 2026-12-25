@@ -4,7 +4,7 @@ param(
     [string]$Ffmpeg='C:\Program Files\Virtual Desktop Streamer\ffmpeg.exe',
     [string]$ProbePath,
     [switch]$IncludeChallenge,
-    [ValidateRange(0,4)][int]$MapId
+    [ValidateRange(0,5)][int]$MapId
 )
 $ErrorActionPreference='Stop'
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))

@@ -1,5 +1,7 @@
+// `out`: the way out of the deepest contact (every triangle is visited then).
 bool BroomCapsuleBlocked(const std::vector<CollisionTriangle>& triangles,
-                         const std::array<float,3>& center) {
+                         const std::array<float,3>& center,std::array<float,3>* out=nullptr) {
+    float nearest=std::numeric_limits<float>::infinity();
     const float radius=kPlayerCapsuleRadiusMeters-kGroundContactEpsilonMeters;
     const float half=kPlayerCapsuleHalfHeightMeters-kPlayerCapsuleRadiusMeters;
     const unsigned samples=std::max(1U,static_cast<unsigned>(std::ceil(2*half/radius)));
@@ -11,10 +13,14 @@ bool BroomCapsuleBlocked(const std::vector<CollisionTriangle>& triangles,
         for(unsigned i=0;i<=samples;++i){
             auto point=center;point[1]+=-half+2*half*static_cast<float>(i)/static_cast<float>(samples);
             const auto distance=SubtractVector(point,ClosestPointOnTriangle(point,triangle));
-            if(DotVector(distance,distance)<radius*radius)return true;
+            const float squared=DotVector(distance,distance);
+            if(squared<radius*radius){
+                if(!out)return true;
+                if(squared<nearest){nearest=squared;if(!NormalizeVector(distance,out))*out=triangle.normal;}
+            }
         }
     }
-    return false;
+    return std::isfinite(nearest);
 }
 
 bool QuestScene::ResolveBroomMovement(const std::array<float,3>& center,LocomotionMove* output) const {
@@ -29,17 +35,38 @@ bool QuestScene::ResolveBroomMovement(const std::array<float,3>& center,Locomoti
     const float length=std::sqrt(DotVector(requested,requested));
     if(!std::isfinite(length)||length>2)return false;
     const unsigned steps=std::max(1U,static_cast<unsigned>(std::ceil(length/.04F)));
-    const auto delta=ScaleVector(requested,1.0F/static_cast<float>(steps));auto position=center;
+    auto delta=ScaleVector(requested,1.0F/static_cast<float>(steps));auto position=center;
+    b.steer.hold=std::max(0.0F,b.steer.hold-s.physics_step);
+    // The practice pitch is closed by BlockAll boxes, its top included.
+    const auto blocked_at=[&](const std::array<float,3>& from,const std::array<float,3>& to){
+        return BroomCapsuleBlocked(s.collision_triangles,to)||block_volumes::Blocks(s.block_volumes,kHarryBlockBody,from,to);};
     for(unsigned step=0;step<steps;++step){
         const auto candidate=AddVector(position,delta);
-        if(!BroomCapsuleBlocked(s.collision_triangles,candidate)){position=candidate;continue;}
+        if(!blocked_at(position,candidate)){position=candidate;continue;}
         ++output->blocked_substeps;
+        if(std::array<float,3> out{};BroomCapsuleBlocked(s.collision_triangles,candidate,&out)){
+            const float dt=s.physics_step/static_cast<float>(steps);
+            b.motion.velocity=broom::SteerAlongWall(b.motion.velocity,out,b.steer,std::abs(b.input.strafe)>.2F,
+                speed*std::clamp(std::abs(b.input.forward),0.F,1.F),normal,dt);
+            delta=ScaleVector(b.motion.velocity,dt);
+            const auto glide=AddVector(position,delta);
+            if(!blocked_at(position,glide)){position=glide;
+                if(out[1]>-.9999F){if(IsRemChaseMap(s.map_id))s.remchase.bsp_wall_contact=true;
+                    if(IsFlyKeysMap(s.map_id))s.flykeys.bsp_wall_contact=true;}
+                continue;}
+        }
+        std::array<bool,3> blocked{};
         for(unsigned axis=0;axis<3;++axis){
             if(std::abs(delta[axis])<.000001F)continue;
             auto slide=position;slide[axis]+=delta[axis];
-            if(!BroomCapsuleBlocked(s.collision_triangles,slide))position=slide;
-            else b.motion.velocity[axis]=0;
+            if(!blocked_at(position,slide))position=slide;
+            else{b.motion.velocity[axis]=0;blocked[axis]=true;}
         }
+        // A contact that only stops upward motion is a flat
+        // ceiling, which BroomHarry.HitWall ignores; anything else is a wall.
+        if(s.map_id==2&&!b.wall_contact&&!(blocked[1]&&delta[1]>0&&!blocked[0]&&!blocked[2])){b.wall_contact=true;b.wall_speed=length/std::max(.001F,s.physics_step);}
+        if(IsRemChaseMap(s.map_id)&&!(blocked[1]&&delta[1]>0&&!blocked[0]&&!blocked[2]))s.remchase.bsp_wall_contact=true;
+        if(IsFlyKeysMap(s.map_id)&&!(blocked[1]&&delta[1]>0&&!blocked[0]&&!blocked[2]))s.flykeys.bsp_wall_contact=true;
     }
     output->displacement=SubtractVector(position,center);
     return true;
@@ -47,7 +74,7 @@ bool QuestScene::ResolveBroomMovement(const std::array<float,3>& center,Locomoti
 
 void QuestScene::StartBroomScene(const std::string& tag,unsigned phase) {
     auto& s=*state_;auto& b=s.broom;
-    if(s.map_id!=2||s.intro_cutscene.playing)return;
+    if((s.map_id!=2&&!IsRemChaseMap(s.map_id)&&!IsFlyKeysMap(s.map_id))||s.intro_cutscene.playing)return;  // Lev2_RemChase and Lev5_FlyKeys
     const auto name=AsciiFold(tag);const auto reference=b.lesson.scenes_by_tag.find(name);
     if(reference==b.lesson.scenes_by_tag.end()||!s.challenge.scenes.contains(reference->second)){
         b.active=false;s.frontend.ShowError("FLYING LESSON SCENE IS MISSING");return;
@@ -63,6 +90,7 @@ void QuestScene::StartBroomScene(const std::string& tag,unsigned phase) {
     s.challenge.active_scene=reference->second;
     s.intro_cutscene=s.challenge.scenes.at(reference->second);auto& scene=s.intro_cutscene;
     scene.playing=true;b.camera_locations=scene.locations;
+    s.cutscene_fade.SceneStarted(CutsceneHasFadeIn(scene));CarryCutsceneCamera(s.cutscene_view,scene);
     for(auto& track:scene.tracks){
         if(const auto offset=b.prop_offsets.find(track.actor_reference);offset!=b.prop_offsets.end())
             track.position=AddVector(track.position,offset->second);
@@ -110,6 +138,7 @@ void QuestScene::BeginBroomTrial() {
     }
     b.stage=0;b.hits=0;b.route=b.session.route;b.phase=1;b.active=true;b.pending_start=false;b.complete=false;
     b.seconds=0;b.previous_valid=false;broom::ResetFlight(b.motion);
+    b.trial.BeginTrial();b.stick_used=b.wall_contact=b.wall_previous=false;
     s.challenge.active_scene=0;s.intro_cutscene.camera_active=false;
     s.placement=s.frontend.progress;s.placement.player=s.last_player;s.placement.yaw=s.last_yaw;
     s.restore_pending=true;s.player_capsule_valid=false;
@@ -137,6 +166,7 @@ void QuestScene::SaveBroomProgress() {
     progress.player=b.start_head;progress.yaw=b.start_yaw;progress.health=100;
     progress.graph_state.clear();
     std::ostringstream out;out<<"BROOM_WORLD 1 "<<b.path<<' '<<resume;
+    if(b.secret)out<<' '<<b.secret;  // optional: absent in older saves
     progress.world_state=out.str();
     const bool saved=s.frontend.Save();
     HPVR_LOGI("[hpvr.quest.broom.save] status=%s path=%u resume_phase=%u",saved?"COMMITTED":"FAILED",b.path+1,resume);
@@ -144,12 +174,13 @@ void QuestScene::SaveBroomProgress() {
 
 void QuestScene::RestoreBroomProgress() {
     auto& s=*state_;auto& b=s.broom;auto& progress=s.frontend.progress;
-    unsigned path=b.lesson.first_path-1,phase=0;
+    unsigned path=b.lesson.first_path-1,phase=0,secret=0;
     const bool fresh=progress.world_state.empty();
     if(!fresh){
         std::istringstream in(progress.world_state);std::string magic;unsigned version=0;
         bool valid=bool(in>>magic>>version>>path>>phase)&&magic=="BROOM_WORLD"&&version==1&&path<2&&phase<=5;
-        in>>std::ws;valid=valid&&in.eof();
+        in>>std::ws;if(valid&&!in.eof()){valid=bool(in>>secret)&&secret<=2;in>>std::ws;}
+        valid=valid&&in.eof();
         if(!valid){s.frontend.ShowError("INVALID FLYING LESSON CHECKPOINT");return;}
     }
     if(!s.challenge_initial_checkpoint_valid){
@@ -160,7 +191,15 @@ void QuestScene::RestoreBroomProgress() {
     if(!s.challenge.graph.Restore(s.challenge_initial_checkpoint.graph_state)){
         s.frontend.ShowError("FLYING LESSON EVENT RESET FAILED");return;
     }
-    b.path=path;b.phase=phase==1?3:phase==2?4:phase;b.active=false;b.pending_start=false;
+    // OnPlayerPossessed: menu direct omits the beans and the wizard card.
+    b.replay=s.frontend.slot==kPracticeSlot;b.path_switched=false;
+    if(b.replay){
+        progress.collected_beans.clear();
+        for(const auto& pickup:s.beans)progress.collected_beans.push_back(pickup.actor_reference);
+        std::ranges::sort(progress.collected_beans);
+        progress.collected_beans.erase(std::unique(progress.collected_beans.begin(),progress.collected_beans.end()),progress.collected_beans.end());
+    }
+    b.secret=secret;b.path=path;b.phase=phase==1?3:phase==2?4:phase;b.active=false;b.pending_start=false;
     b.complete=b.phase==5;b.stage=0;b.hits=0;b.seconds=0;b.previous_valid=false;b.camera_locations.clear();
     b.prop_offsets.clear();
     broom::ResetSession(b.session);broom::ResetFlight(b.motion);b.route={};
@@ -180,46 +219,29 @@ void QuestScene::RestoreBroomProgress() {
     s.placement=progress;s.placement.player=b.start_head;s.placement.yaw=b.start_yaw;
     s.restore_pending=true;s.player_capsule_valid=false;s.jump={};s.climb={};s.jump_pending=false;
     s.projectile={};s.basic_cast={};s.card_pickup={};s.pickup_flights.clear();s.exit_return={};
-    s.audio.StopDialogue();s.audio.SelectMusic(s.frontend.assets.level_music_index);
+    s.audio.StopDialogue();RestartLevelMusic();
     s.audio.SetPresentationAudio(true,false);s.front_anchor_valid=false;
     if(b.phase==5){b.phase=4;RequestBroomTravel();return;}
     if(fresh){s.frontend.screen=FrontScreen::Objective;s.frontend.selection=0;return;}
     s.frontend.BeginGame();
     const bool restoring=s.restoring;s.restoring=true;
-    StartBroomScene(b.phase==0?"intro":b.phase==3?"redo":"exit",b.phase);
+    if(b.phase==4&&b.secret==1){b.secret=2;StartBroomScene("secretarea",2);}
+    else StartBroomScene(b.phase==0?"intro":b.phase==3?"redo":"exit",b.phase);
     s.restoring=restoring;
+    s.audio.ClearEffects();  // drop one-shots queued while restoring
 }
 
+// The Flipendo Challenge exit and the broom lesson exit. The broom lesson
+// settles its own runtime first; the travel itself is the shared one.
 void QuestScene::RequestBroomTravel() {
     auto& s=*state_;auto& b=s.broom;
-    if(s.map_id==1){
-        if(s.travel_pending||s.travel_blocked)return;
-        s.travel_origin=s.frontend.progress;auto next=s.frontend.progress;
-        if(!(next.completed_maps&(1U<<kFlipendoChallengeMapId)))
-            campaign::AddHousePoints(next.house_points,campaign::ChallengePoints(next.challenge_stars),
-                static_cast<std::uint32_t>(next.generation));
-        next.completed_maps|=1U<<kFlipendoChallengeMapId;
-        next.map_id=2;next.phase=2;next.page=14;next.quest_stage=0;
-        next.banked_beans+=static_cast<unsigned>(next.collected_beans.size())-std::min<unsigned>(next.challenge_stars,static_cast<unsigned>(next.collected_beans.size()));
-        next.collected_beans.clear();next.activated_events.clear();next.challenge_stars=0;
-        next.graph_state.clear();next.world_state.clear();next.player={0,kPlayerEyeHeightMeters,0};next.yaw=0;
-        s.travel_progress=std::move(next);s.travel_slot=s.frontend.slot;s.travel_pending=true;
-        HPVR_LOGI("[hpvr.quest.travel] status=REQUESTED from=Lev_Tut1b to=Lev_Tut2");return;
-    }
-    if(s.map_id!=2||b.phase==5)return;
-    s.frontend.progress.completed_maps|=1U<<kBroomstickTrainingMapId;
+    if(s.map_id==1){RequestLevelTravel({});return;}
+    if(!IsBroomMap(s.map_id)||b.phase==5)return;
+    s.frontend.progress.completed_maps|=1U<<s.map_id;
     b.active=false;b.complete=true;b.phase=5;broom::ResetFlight(b.motion);
     s.intro_cutscene.playing=false;s.intro_cutscene.camera_active=false;s.challenge.active_scene=0;
     s.audio.StopDialogue();SaveBroomProgress();
-    if(s.travel_pending||s.travel_blocked)return;
-    s.travel_origin=s.frontend.progress;auto next=s.frontend.progress;
-    next.map_id=kCharmsTrainingMapId;next.phase=2;next.page=14;next.quest_stage=0;
-    for(const auto& bean:s.beans)if(bean.kind!=4&&std::binary_search(next.collected_beans.begin(),next.collected_beans.end(),bean.actor_reference))++next.banked_beans;
-    next.collected_beans.clear();next.activated_events.clear();next.challenge_stars=0;
-    next.graph_state.clear();next.world_state.clear();next.charms_state.clear();
-    next.player={0,kPlayerEyeHeightMeters,0};next.yaw=0;
-    s.travel_progress=std::move(next);s.travel_slot=s.frontend.slot;s.travel_pending=true;
-    HPVR_LOGI("[hpvr.quest.travel] status=REQUESTED from=Lev_Tut2 to=Lev_Tut3");
+    RequestLevelTravel({});
 }
 
 void QuestScene::AdvanceBroom(float seconds) {
@@ -230,6 +252,7 @@ void QuestScene::AdvanceBroom(float seconds) {
         b.session.previous_valid=false;b.previous_valid=false;return;
     }
     b.seconds+=step;s.bean_time=std::fmod(s.bean_time+step,1000.0F);s.bean_hud_time=std::max(0.0F,s.bean_hud_time-step);
+    AdvanceBroomHoops(b,step);
     s.card_pickup.Advance(step);
     for(auto& flight:s.pickup_flights)flight.elapsed+=step;
     std::erase_if(s.pickup_flights,[](const auto& flight){return flight.elapsed>=flight.duration;});
@@ -257,13 +280,7 @@ void QuestScene::AdvanceBroom(float seconds) {
                     door.motion.seconds=door.opening?door.open_seconds:door.close_seconds;
                     if(movers::Start(door.motion,door.opening)){door.completion_sent=false;door.hold=0;c.collision_dirty=true;}
                 }
-            }else if(effect.kind==MapEventKind::music){
-                for(const auto& music:s.frontend.assets.music_cues)if(music.actor_reference==effect.actor_reference)
-                    s.audio.SelectMusic(effect.enabled?music.music_index:-1);
-            }else if(effect.kind==MapEventKind::sound){
-                const auto split=effect.asset_path.find_last_of('.');
-                const auto name=effect.asset_path.substr(split==std::string::npos?0:split+1);
-                if(const auto sound=GameplayDialogueIndex(s.frontend.assets,name))(void)s.audio.PlayWorldEffect(*sound,.75F);
+            }else if(WorldAudioEffect(effect)){  // music, sound, popup
             }else if(effect.kind==MapEventKind::actor_trigger&&effect.actor_reference==b.lesson.referee_reference){
                 b.pending_start=true;
             }else if(effect.kind==MapEventKind::cutscene_start&&effect.actor_reference!=c.active_scene){
@@ -279,6 +296,7 @@ void QuestScene::AdvanceBroom(float seconds) {
             if(door.hold==0){door.motion.seconds=door.close_seconds;(void)movers::Start(door.motion,false);}
         }else{
             const auto arrival=movers::Advance(door.motion,step);
+            ObserveWorldMover(s.world_audio,door,arrival,s.last_player);  // secret_flying_door and the lesson's other movers
             if(arrival.finished&&!door.completion_sent){door.completion_sent=true;(void)c.graph.Signal(door.actor_reference);}
         }
         if(door.motion.count>1){
@@ -309,7 +327,18 @@ void QuestScene::AdvanceBroom(float seconds) {
     if(b.complete&&b.phase==4){RequestBroomTravel();return;}
     if(was_playing&&!s.intro_cutscene.playing){
         c.active_scene=0;
+        // ReplayIntro and ReplayIntro2 only seat the class and end in
+        // `Trigger ReplayIntro2` / `Trigger ReplayIntro3`.
+        if(b.replay&&b.phase==0){
+            const auto& ended=s.intro_cutscene.object_name;
+            const char* next=ended=="cutscene13"?"replayintro2":ended=="cutscene21"?"replayintro3":nullptr;
+            if(next){c.pending_scenes.clear();StartBroomScene(next,0);return;}
+        }
         if(b.phase==0||b.phase==3){BeginBroomTrial();return;}
+        // GamePass -> GameSecret (CutScene16, Tag SecretArea, once) -> GameExit.
+        if(b.phase==2&&b.secret==1){b.secret=2;StartBroomScene("secretarea",2);return;}
+        if(b.phase==2&&b.replay){  // GameReplay: announce the course, then a new trial
+            StartBroomScene(std::exchange(b.path_switched,false)?"replayaltpath":"replay",3);return;}
         if(b.phase==2){StartBroomScene("exit",4);return;}
         if(b.phase==4){RequestBroomTravel();return;}
     }
@@ -337,6 +366,8 @@ void QuestScene::AdvanceBroom(float seconds) {
         if(const auto sound=GameplayDialogueIndex(s.frontend.assets,name))(void)s.audio.PlayWorldEffect(*sound,.8F);
         HPVR_LOGI("[hpvr.quest.broom] hit=%u stage=%u remaining=%.2f",b.hits,b.stage+1,broom::SessionTimeRemaining(b.session));
     }
+    AdvanceBroomTrialVoice(step,update.hits_added>0);
+    if(update.finished)HidePrompt();  // GameTrial.EndState destroys the popup
     if(b.session.status==broom::SessionStatus::Invalid){
         b.active=false;StartBroomScene("redo",3);return;
     }
@@ -350,6 +381,8 @@ void QuestScene::AdvanceBroom(float seconds) {
         if(b.session.total_hoops)progress.lesson_best[lesson]=std::max(progress.lesson_best[lesson],
             static_cast<unsigned>(std::min<std::size_t>(100,b.session.hits*100/b.session.total_hoops)));
         HPVR_LOGI("[hpvr.quest.broom] result=%s hits=%u points=%u",broom::SessionResultTag(result.grade),b.hits,result.house_points);
+        // "Switch paths for bonus replay" on a perfect flight; the hub flow leaves the map.
+        if(b.replay&&result.alternate_path){b.path^=1U;b.path_switched=true;}
         StartBroomScene(broom::SessionResultTag(result.grade),result.passed?2:3);return;
     }
     for(auto& zone:c.spatial){
@@ -357,6 +390,9 @@ void QuestScene::AdvanceBroom(float seconds) {
         const auto distance=SubtractVector(body,zone.position);
         const bool inside=std::hypot(distance[0],distance[2])<=zone.radius&&std::abs(distance[1])<=zone.height+kPlayerCapsuleHalfHeightMeters;
         if(inside&&!zone.inside)(void)c.graph.Touch(zone.reference);
+        if(inside&&!b.secret&&zone.tag=="broomsecrettrigger"){b.secret=1;  // GameTrial.OnTouchEvent
+            HPVR_LOGI("[hpvr.quest.broom] status=SECRET_FOUND ref=%d",zone.reference);}
+        if(!inside&&zone.inside)CloseControlMovers(s.doors,s.script_triggers,zone.reference);  // the crest window shuts on UnTouch
         zone.inside=inside;
     }
     for(const auto& pickup:s.beans){

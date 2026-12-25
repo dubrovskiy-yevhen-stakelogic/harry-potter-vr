@@ -1,5 +1,5 @@
 #include "hpvr/quest_gesture.h"
-#include "hpvr/quest_maps.h"
+#include "hpvr/quest_lumos.h"
 
 #include "hpvr/hp1_gesture_c.h"
 #include "hpvr/wand_trajectory_c.h"
@@ -422,6 +422,47 @@ GestureShapeMatch CompareGameplayAlohomoraShape(std::span<const std::array<float
     return {true,0};
 }
 
+GestureShapeMatch CompareGameplayIncendioShape(std::span<const std::array<float,2>> drawn){
+    SampledShape raw{};double energy=0;
+    if(!SampleShape(drawn,&raw,&energy))return {};
+    // The apex is judged on the drawn proportions; aspect normalization would
+    // round a narrow flame tip into an ellipse end.
+    double physical=0;std::size_t apex=0;
+    for(std::size_t i=0;i<raw.size();++i){const double r=std::hypot(raw[i][0],raw[i][1]);if(r>physical){physical=r;apex=i;}}
+    auto points=raw;
+    if(physical<.06||!NormalizeCurlAspect(&points))return {true,0};
+    double radius=0;for(const auto& p:points)radius=std::max(radius,std::hypot(p[0],p[1]));
+    if(radius<1e-8)return {true,0};
+    // Both ends lie inside the flame: IncendioPattern starts and ends 0.1
+    // apart just below its centre (start/end at 0.09-0.14 of its radius).
+    if(std::hypot(points.front()[0],points.front()[1])>radius*.6||
+       std::hypot(points.back()[0],points.back()[1])>radius*.6)return {true,0};
+    // The authored flame is 6.5 radii long and turns 14 rad in total;
+    // scribbles that happen to wind once are longer and far more jagged.
+    const double length=PolylineLength(points)/radius;
+    if(length<4||length>9.5||DescribeCurl(points).turning_distance>18)return {true,0};
+    // One winding of the outer contour about the centre. Tails near the
+    // centre carry no stable angle and are skipped; a figure eight cancels out.
+    double winding=0;
+    for(std::size_t i=1;i<points.size();++i){
+        const auto& a=points[i-1];const auto& b=points[i];
+        if(std::hypot(a[0],a[1])<radius*.3||std::hypot(b[0],b[1])<radius*.3)continue;
+        winding+=std::atan2(a[0]*b[1]-a[1]*b[0],a[0]*b[0]+a[1]*b[1]);
+    }
+    winding=std::abs(winding);
+    if(winding<4.0||winding>8.8)return {true,0};
+    // The farthest point is a sharp tip, not the rounded end of a loop.
+    constexpr std::size_t kApexSpan=5;
+    if(apex<kApexSpan||apex+kApexSpan>=raw.size())return {true,0};
+    const ShapePoint before{raw[apex-kApexSpan][0]-raw[apex][0],raw[apex-kApexSpan][1]-raw[apex][1]};
+    const ShapePoint after{raw[apex+kApexSpan][0]-raw[apex][0],raw[apex+kApexSpan][1]-raw[apex][1]};
+    const double norms=std::hypot(before[0],before[1])*std::hypot(after[0],after[1]);
+    if(norms<1e-16)return {true,0};
+    const double cosine=std::clamp((before[0]*after[0]+before[1]*after[1])/norms,-1.0,1.0);
+    if(std::acos(cosine)>2.0943951023931953)return {true,0}; // 120 degrees
+    return {true,1.0F};
+}
+
 GestureShapeMatch CompareGestureShape(
     std::span<const std::array<float, 2>> drawn,
     std::span<const std::array<float, 2>> pattern,
@@ -482,7 +523,8 @@ struct QuestGesture::State {
         std::vector<std::array<float, 2>> shape_template;
         hpvr_hp1_spell_profile_report report{};
     };
-    std::array<Profile, 3> profiles;
+    // Indexed by GestureSpell: Flipendo, Alohomora, Wingardium, Incendio, Lumos.
+    std::array<Profile, kGestureSpellCount> profiles;
     GestureSpell selected = GestureSpell::Flipendo;
     const Profile& CurrentProfile() const { return profiles[static_cast<unsigned>(selected)]; }
     std::vector<hpvr_wand_tracked_tip_sample> raw_samples;
@@ -542,61 +584,94 @@ QuestGesture::QuestGesture() : state_(std::make_unique<State>()) {
 }
 QuestGesture::~QuestGesture() = default;
 
-bool QuestGesture::LoadMapProfiles(const std::filesystem::path& data_root, unsigned map_id) {
-    if (!IsSupportedQuestMap(map_id)) return false;
-    return LoadProfiles(data_root, map_id == kCharmsTrainingMapId || map_id == kHogwartsReturnMapId);
-}
-
 bool QuestGesture::LoadFlipendoProfile(const std::filesystem::path& data_root) {
     return LoadProfiles(data_root, false);
 }
 
-bool QuestGesture::LoadProfiles(const std::filesystem::path& data_root, bool include_charms) {
+namespace {
+// One validated owned profile: template points plus the lesson report.
+bool LoadOwnedProfile(const std::string& base, const std::string& lesson, const char* pattern,
+                      const char* spell, std::vector<hpvr_wand_vec2>* template_points,
+                      std::vector<std::array<float, 2>>* shape_template,
+                      hpvr_hp1_spell_profile_report* output) {
+    std::vector<hpvr_wand_vec2> points(HPVR_HP1_GESTURE_MAX_TEMPLATE_POINTS);
+    std::vector<std::int32_t> segments(HPVR_HP1_GESTURE_MAX_SEGMENTS);
+    hpvr_hp1_spell_profile_report report{};
+    const std::uint32_t status = hpvr_hp1_load_spell_profile_utf8(
+        base.c_str(), lesson.c_str(), pattern, spell,
+        points.data(), static_cast<std::uint32_t>(points.size()),
+        segments.data(), static_cast<std::uint32_t>(segments.size()), &report);
+    if (status != HPVR_HP1_PROFILE_OK || report.status != status ||
+        report.abi_version != HPVR_HP1_GESTURE_ABI_VERSION ||
+        report.template_point_count < 2 ||
+        report.template_point_count > points.size() ||
+        report.pass_mark_count == 0 ||
+        report.pass_mark_count > HPVR_HP1_PASS_MARK_COUNT ||
+        !std::isfinite(report.accuracy_radius) ||
+        report.accuracy_radius <= 0.0F ||
+        !std::isfinite(report.draw_time_seconds) ||
+        report.draw_time_seconds <= 0.0F) return false;
+    for (std::uint32_t index = 0; index < report.pass_mark_count; ++index) {
+        if (!std::isfinite(report.pass_marks[index]) ||
+            report.pass_marks[index] < 0.0F || report.pass_marks[index] > 1.0F)
+            return false;
+    }
+    points.resize(report.template_point_count);
+    if (std::any_of(points.begin(), points.end(), [](const auto& point) {
+            return !std::isfinite(point.x) || !std::isfinite(point.y);
+        })) return false;
+    *template_points = std::move(points);
+    shape_template->clear();
+    shape_template->reserve(template_points->size());
+    for (const auto& point : *template_points)
+        shape_template->push_back({point.x, point.y});
+    *output = report;
+    return true;
+}
+}  // namespace
+
+bool QuestGesture::LoadProfiles(const std::filesystem::path& data_root, bool include_charms,
+                                bool include_incendio) {
     State& state = *state_;
     const std::string base = (data_root / "system" / "HPBase.u").string();
-    std::array<State::Profile, 3> profiles;
-    const std::array<const char*, 3> patterns{"FlipPattern", "AlohoPattern", "LevPattern"};
-    const std::array<const char*, 3> spells{"spellFlip", "spellAloho", "SPELLLEV"};
-    for (unsigned profile_index = 0; profile_index < (include_charms ? 3U : 1U); ++profile_index) {
-        const std::string lesson = (data_root / "Maps" /
-            (profile_index == 0 ? "Lev_Tut1.unr" : "Lev_Tut3.unr")).string();
-        std::vector<hpvr_wand_vec2> points(HPVR_HP1_GESTURE_MAX_TEMPLATE_POINTS);
-        std::vector<std::int32_t> segments(HPVR_HP1_GESTURE_MAX_SEGMENTS);
-        hpvr_hp1_spell_profile_report report{};
-        const std::uint32_t status = hpvr_hp1_load_spell_profile_utf8(
-            base.c_str(), lesson.c_str(), patterns[profile_index], spells[profile_index],
-            points.data(), static_cast<std::uint32_t>(points.size()),
-            segments.data(), static_cast<std::uint32_t>(segments.size()), &report);
-        if (status != HPVR_HP1_PROFILE_OK || report.status != status ||
-            report.abi_version != HPVR_HP1_GESTURE_ABI_VERSION ||
-            report.template_point_count < 2 ||
-            report.template_point_count > points.size() ||
-            report.pass_mark_count == 0 ||
-            report.pass_mark_count > HPVR_HP1_PASS_MARK_COUNT ||
-            !std::isfinite(report.accuracy_radius) ||
-            report.accuracy_radius <= 0.0F ||
-            !std::isfinite(report.draw_time_seconds) ||
-            report.draw_time_seconds <= 0.0F) return false;
-        for (std::uint32_t index = 0; index < report.pass_mark_count; ++index) {
-            if (!std::isfinite(report.pass_marks[index]) ||
-                report.pass_marks[index] < 0.0F || report.pass_marks[index] > 1.0F)
-                return false;
-        }
-        points.resize(report.template_point_count);
-        if (std::any_of(points.begin(), points.end(), [](const auto& point) {
-                return !std::isfinite(point.x) || !std::isfinite(point.y);
-            })) return false;
+    std::array<State::Profile, kGestureSpellCount> profiles;
+    // LumosPattern (slot 4) is added by LoadLumosProfile.
+    constexpr unsigned kOwnedSources = 4;
+    // Gesture, spell class and the map whose SpellLearnTrigger overrides it.
+    // slot 4 (Lumos) is added afterwards by LoadLumosProfile.
+    struct Source { const char* pattern; const char* spell; const char* lesson; };
+    constexpr std::array<Source, kOwnedSources> sources{{
+        {"FlipPattern", "spellFlip", "Lev_Tut1.unr"}, {"AlohoPattern", "spellAloho", "Lev_Tut3.unr"},
+        {"LevPattern", "SPELLLEV", "Lev_Tut3.unr"}, {"IncendioPattern", "spellIncendio", "Lev2_Inc_A.unr"}}};
+    for (unsigned profile_index = 0; profile_index < kOwnedSources; ++profile_index) {
+        const auto spell = static_cast<GestureSpell>(profile_index);
+        if ((spell == GestureSpell::Alohomora || spell == GestureSpell::Wingardium) && !include_charms) continue;
+        if (spell == GestureSpell::Incendio && !include_incendio) continue;
+        const std::string lesson = (data_root / "Maps" / sources[profile_index].lesson).string();
         auto& profile = profiles[profile_index];
-        profile.template_points = std::move(points);
-        profile.shape_template.reserve(profile.template_points.size());
-        for (const auto& point : profile.template_points)
-            profile.shape_template.push_back({point.x, point.y});
-        profile.report = report;
+        if (!LoadOwnedProfile(base, lesson, sources[profile_index].pattern, sources[profile_index].spell,
+                              &profile.template_points, &profile.shape_template, &profile.report))
+            return false;
     }
     Reset();
     state.profiles = std::move(profiles);
     state.selected = GestureSpell::Flipendo;
     state.lesson_round = 0;
+    return true;
+}
+
+// Additive fifth profile for Lev3_Intro and every later map.
+bool QuestGesture::LoadLumosProfile(const std::filesystem::path& data_root) {
+    State::Profile profile;
+    if (!LoadOwnedProfile((data_root / "system" / "HPBase.u").string(),
+                          (data_root / "Maps" / std::string(lumos::kLessonMap)).string(),
+                          std::string(lumos::kGesturePattern).c_str(),
+                          std::string(lumos::kProfileSpellClass).c_str(),
+                          &profile.template_points, &profile.shape_template, &profile.report))
+        return false;
+    const bool lumos_selected = state_->selected == GestureSpell::Lumos;
+    if (lumos_selected) Reset();
+    state_->profiles[static_cast<unsigned>(GestureSpell::Lumos)] = std::move(profile);
     return true;
 }
 
@@ -814,6 +889,8 @@ bool QuestGesture::Observe(const GestureSample& sample) {
         CompareGameplayWingardiumShape(filtered) : state.gameplay && state.selected == GestureSpell::Flipendo ?
         CompareGameplayGestureShape(filtered,pattern) :
         state.gameplay&&state.selected==GestureSpell::Alohomora ? CompareGameplayAlohomoraShape(filtered,pattern) :
+        state.gameplay&&state.selected==GestureSpell::Incendio ? CompareGameplayIncendioShape(filtered) :
+        state.gameplay&&state.selected==GestureSpell::Lumos ? lumos::CompareGameplayLumosShape(filtered,pattern) :
         CompareGestureShape(filtered,pattern,effective_accuracy(),state.gameplay || state.relaxed);
     state.last_score = score.score;
     state.feedback_seconds = kFeedbackSeconds;

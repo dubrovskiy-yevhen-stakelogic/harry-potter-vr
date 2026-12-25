@@ -19,6 +19,32 @@ void Wall(std::vector<Triangle>& t,float x){
 int main(){try{
     unsigned checks=0;const auto check=[&](bool v,const char* message){++checks;if(!v)throw std::runtime_error(message);};
     constexpr auto none=std::numeric_limits<std::size_t>::max();
+    {   // Start yaws of the maps with grid blocks: only an off-axis start turns the sweep.
+        const auto units=[](int yaw){return static_cast<float>(yaw)*6.28318530718F/65536.0F;};
+        for(const int yaw:{0,-32768,16384,49152})check(gm::FrameYaw(units(yaw))==0,"an axis-aligned start (maps 1, 7) sweeps in the scene frame");
+        for(const int yaw:{131240,-29952,-31840,-80})check(gm::FrameYaw(units(yaw))==units(yaw),"maps 3, 17, 18 and 28 sweep in the Unreal frame");
+        // Lev5_Final GridMover4: a 96 uu block, 192 uu high, in a track of its own width, start yaw -80.
+        const float yaw=gm::FrameYaw(units(-80));const gm::Bounds block{{-.959F,0,-.959F},{.959F,3.84F,.959F}};
+        const auto wide=gm::WorldBounds(block,yaw);check(wide.maximum[0]-wide.minimum[0]>1.92F,"the world box of the turned block is wider than its track");
+    }
+    {   // The block Quirrell flips back meets Harry (radius .3, half height .84) behind it.
+        const gm::Bounds block{{-.96F,0,-.96F},{.96F,3.84F,.96F}};
+        const auto push=gm::Shove(block,{.1F,0,0},{1.2F,.84F,.2F},.3F,.84F);
+        check(push&&std::abs((*push)[0]-.163F)<1e-4F&&(*push)[2]==0,"he is shoved clear, along the slide only");
+        check(!gm::Shove(block,{-.1F,0,0},{1.2F,.84F,0},.3F,.84F),"a block that leaves does not pull him");
+        check(!gm::Shove(block,{.1F,0,0},{1.5F,.84F,0},.3F,.84F),"out of reach");
+        check(!gm::Shove(block,{.1F,0,0},{1.0F,.84F,1.3F},.3F,.84F),"beside the track");
+        check(!gm::Shove(block,{.1F,0,0},{.5F,4.68F,0},.3F,.84F),"on top he rides, he is not shoved");
+    }
+    {   // A block that cannot move on is climbed; from another side it is still pushed.
+        gm::State state;
+        check(!state.StuckAgainst(1,0),"a fresh block is pushed");
+        gm::NoteStuck(state,true,{.02F,0,0},{1,0,0});check(!state.StuckAgainst(1,0),"it still moved up to the wall");
+        gm::NoteStuck(state,true,{0,-.0001F,0},{1,0,0});
+        check(state.StuckAgainst(.1F,0)&&!state.StuckAgainst(0,.1F)&&!state.StuckAgainst(-.1F,0)&&!state.StuckAgainst(0,0),"stuck along the failed push only");
+        gm::NoteStuck(state,false,{0,0,0},{});check(state.StuckAgainst(1,0),"resting changes nothing");
+        gm::NoteStuck(state,false,{0,0,.1F},{0,0,1});check(!state.StuckAgainst(1,0),"moving frees it");
+    }
     check(!gm::RestoredCompletionPending(false,{},{}),"unmoved spawn does not manufacture a completion");
     check(gm::RestoredCompletionPending(false,{0,-1,3.84F},{0,-1,3.84F}),"mid-fall save owes completion after horizontal target is reached");
     check(gm::RestoredCompletionPending(false,{},{0,0,1.92F}),"unfinished horizontal push resumes completion");
@@ -83,5 +109,28 @@ int main(){try{
     check(box.minimum==retired_box.minimum&&box.maximum==retired_box.maximum,"retired block remains finite and does no later simulation");
     motion={};step=gm::Advance(motion,box,{},1.F/72,only_wall,only_wall.size(),none,0);
     check(motion.retired&&step.offset==gm::Vec{},"restored below-map block retires without teleporting back into play");
+    {   // Lev3_Dungeon GridMover16: 16 uu deep in its groove, 2 uu into the lip behind it, pushed out over the lip ahead.
+        const auto face=[](std::vector<Triangle>& t,float x,float low,float high){
+            t.push_back(Tri({x,low,-5},{x,high,-5},{x,high,5}));t.push_back(Tri({x,low,-5},{x,high,5},{x,low,5}));};
+        std::vector<Triangle> groove;Floor(groove,-.32F,-.96F,2);Floor(groove,0,-10,-.96F);Floor(groove,0,2,4);Floor(groove,.5F,4,10);
+        face(groove,-.96F,-.32F,0);face(groove,2,-.32F,0);face(groove,4,0,.5F);
+        gm::Bounds block{{-1,-.32F,-.96F},{.92F,1.6F,.96F}};
+        auto still=gm::Sweep(groove,block,{.05F,0,0},none,0);
+        check(still.found&&still.fraction==0,"without lips the embedded lip behind the block holds it (the old lock)");
+        still=gm::Sweep(groove,block,{.05F,0,0},none,0,false,0,true);
+        check(!still.found,"a lip wholly behind the block does not stop it leaving");
+        still=gm::Sweep(groove,block,{-.05F,0,0},none,0,false,0,true);
+        check(still.found&&still.fraction==0,"the same lip still stops a push into it");
+        gm::State groove_motion;float highest=-1;
+        for(unsigned i=0;i<200;++i){
+            const auto moved=gm::Advance(groove_motion,block,{.05F,0,0},1.F/72,groove,groove.size(),none,0,0,0,gm::kDungeonLipMeters);
+            block=gm::Translate(block,moved.offset);highest=std::max(highest,block.minimum[1]);
+        }
+        check(std::abs(block.maximum[0]-4)<1e-3F,"the block crosses the 0.32 m lip and stops at the 0.5 m step");
+        check(groove_motion.grounded&&std::abs(block.minimum[1])<.013F&&highest<.34F,"it rests on the upper floor, lifted no more than the lip");
+        gm::State plain;auto stuck=gm::Bounds{{-1,-.32F,-.96F},{.92F,1.6F,.96F}};
+        const auto old=gm::Advance(plain,stuck,{.05F,0,0},1.F/72,groove,groove.size(),none,0);
+        check(old.blocked&&std::abs(old.offset[0])<1e-6F,"other maps keep full-box lips");
+    }
     std::cout<<"GRID_MOTION_TESTS=PASS checks="<<checks<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

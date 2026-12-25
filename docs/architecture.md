@@ -1,7 +1,8 @@
 # Runtime architecture
 
-The port is a native C++20 Android ARM64 application using OpenXR, Vulkan and
-AAudio. It loads data from the US PC edition of *Harry Potter and the Sorcerer's
+The port is a native C++20 application using OpenXR and Vulkan. It runs as an
+Android ARM64 application on Quest (audio through AAudio) and as a Windows
+program for PC VR (`pcvr/`). It loads data from the US PC edition of *Harry Potter and the Sorcerer's
 Stone* (2001). It does not run `HP.exe` or include the original engine.
 
 ## Components
@@ -16,15 +17,16 @@ Stone* (2001). It does not run `HP.exe` or include the original engine.
 | `android/app/src/main/cpp/quest_audio.cpp` | AAudio music, dialogue and effects mixer |
 | `android/app/src/main/cpp/quest_reflections.cpp` | Shared color/depth history for SSR |
 | `android/app/src/main/cpp/quest_voice_cast_android.cpp` | Gated microphone capture and offline voice worker |
+| `pcvr/` | Windows host for the same runtime: OpenXR startup, audio, logging |
 | `tools/release/` | Windows installer and owned-data preparation |
 
 The runtime interprets supported cutscene command tracks and implements gameplay
-in C++. It is not a general UnrealScript VM. The playable scope is `Lev_Tut1`
-and `Lev_Tut1b`, ending after the Flipendo Challenge.
+in C++. It is not a general UnrealScript VM. The playable scope is all 30
+levels of the story, from `Lev_Tut1` to `Snapes_Office`.
 
 ## Data and storage
 
-The installer resolves both maps' package dependencies and prepares scene caches
+The installer resolves the package dependencies of every map and prepares scene caches
 and fingerprint-named PCM from owned audio. The PC installation stays unchanged.
 Imported data is stored under:
 

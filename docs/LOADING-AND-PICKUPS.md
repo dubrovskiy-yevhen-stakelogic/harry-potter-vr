@@ -1,7 +1,7 @@
 # Scene preparation and loading
 
-The Windows installer prepares both supported maps before transferring data to
-Quest. This moves expensive geometry, texture and animation preparation off the
+The Windows installer prepares all maps before transferring data to Quest or
+placing it for PC VR. This moves expensive geometry, texture and animation preparation off the
 headset. First-time installation still takes time; headset loading still includes
 file reads, validation, GPU uploads and pipeline creation.
 

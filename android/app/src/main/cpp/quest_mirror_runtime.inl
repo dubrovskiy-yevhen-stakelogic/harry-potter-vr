@@ -3,18 +3,25 @@ struct MirrorPush {
     std::array<float,4> plane{},object{},params{},padding{};
 };
 static_assert(sizeof(MirrorPush)==128);
+// The Erised rooms are under 13 m deep; farther from the glass itself (not from its plane) the room is walled off.
+constexpr float kErisedMirrorRangeMeters=16.0F;
+float BoxDistance(const std::array<float,3>& point,const std::array<float,3>& lo,const std::array<float,3>& hi){
+    float squared=0;
+    for(unsigned a=0;a<3;++a){const float d=point[a]-std::clamp(point[a],lo[a],hi[a]);squared+=d*d;}
+    return std::sqrt(squared);
+}
 void QuestScene::RecordMirrorCapture(VkCommandBuffer command,const Matrix4& projection){
     auto& s=*state_;s.captured_mirrors.assign(s.mirrors.size(),false);
-    if(!IsGpuReady()||(s.map_id!=3&&s.map_id!=kHogwartsReturnMapId)||!s.frontend.WorldVisible()||s.mirrors.empty())return;
+    if(!IsGpuReady()||(s.map_id!=3&&s.map_id!=kHogwartsReturnMapId&&!HasErisedMirror(s.map_id))||!s.frontend.WorldVisible()||s.mirrors.empty())return;
     Matrix4 inverse{};
     if(!InvertReflectionMatrix(projection,inverse)||std::abs(inverse[11])<1e-7F)return;
     const std::array<float,3> eye{inverse[8]/inverse[11],inverse[9]/inverse[11],inverse[10]/inverse[11]};
     for(unsigned i=0;i<s.mirrors.size();++i){
         const auto& m=s.mirrors[i];
-        s.mirror_target.Begin(command,i);
         const auto mover=std::ranges::find_if(s.doors,[&](const auto& d){return d.actor_reference==m.mover_reference;});
         if((m.mover_reference&&(mover==s.doors.end()||!MirrorClosed(*mover)))||
-           std::abs(DotVector(m.normal,SubtractVector(eye,m.center)))<.03F){vkCmdEndRenderPass(command);continue;}
+           std::abs(DotVector(m.normal,SubtractVector(eye,m.center)))<.03F||
+           (HasErisedMirror(s.map_id)&&BoxDistance(eye,m.minimum,m.maximum)>kErisedMirrorRangeMeters)){s.mirror_target.EnsureLayer(command,i);continue;}
         std::array<float,4> r{1,1,-1,-1};bool visible=false,clipped=false;
         for(unsigned corner=0;corner<8;++corner){
             std::array<float,4> p{};
@@ -26,7 +33,8 @@ void QuestScene::RecordMirrorCapture(VkCommandBuffer command,const Matrix4& proj
         // A near-plane crossing can cover the eye even when all projected
         // front corners fall outside it. Keep a conservative capture there.
         if(visible&&clipped)r={-1,-1,1,1};
-        if(!visible||r[2]<=r[0]||r[3]<=r[1]){vkCmdEndRenderPass(command);continue;}
+        if(!visible||r[2]<=r[0]||r[3]<=r[1]){s.mirror_target.EnsureLayer(command,i);continue;}
+        s.mirror_target.Begin(command,i);
         const auto rectangle=r;s.captured_mirrors[i]=true;
     const auto& mirror=m;
     auto normal=mirror.normal;
@@ -41,16 +49,23 @@ void QuestScene::RecordMirrorCapture(VkCommandBuffer command,const Matrix4& proj
     vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,s.mirror_layout,0,1,&s.descriptor_set,1,&s.abyss_disabled_offset);
     const VkDeviceSize zero=0;vkCmdBindVertexBuffers(command,0,1,&s.vertex_buffer,&zero);
     const auto draw=[&](unsigned first,unsigned count,const std::array<float,3>& offset,float yaw){
-        push.object={offset[0],offset[1],offset[2],yaw};
+        push.object={offset[0]+m.source_offset[0],offset[1]+m.source_offset[1],offset[2]+m.source_offset[2],yaw};
         vkCmdPushConstants(command,s.mirror_layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);
         if(count)vkCmdDraw(command,count,1,first,0);
     };
     draw(0,s.map_vertex_count,{},0);
     for(const auto& prop:s.challenge.props){
-        const auto range=ChallengePropDrawRange(prop,ChallengeActivated(s.frontend.progress,prop.reference),s.bean_time);
+        if(!PadlockVisible(s.frontend.progress,prop))continue;  // what RecordDraw hides has no reflection
+        auto range=ChallengePropDrawRange(prop,ChallengeActivated(s.frontend.progress,prop.reference),s.bean_time);
         auto offset=ChallengePropOffset(prop,s.bean_time);
+        if(HasFinaleRuntime(s.map_id)){  // the unspawned Stone and wreckage; the reflection moves but does not tip
+            range=FinalePropDrawRange(s.finale,prop,range);Matrix4 model{};
+            if(!FinalePropModel(s.finale,prop.reference,offset,prop.minimum,prop.maximum,model))continue;
+            if(model[0]==1&&model[5]==1)offset={model[12],model[13],model[14]};
+        }
         if(const auto b=s.charms.blocks.find(prop.reference);b!=s.charms.blocks.end())offset=AddVector(offset,b->second.offset);
         draw(range.first,range.second,offset,0);
+        if(const auto head=KnightHeadRange(s.knight_heads,prop.reference);head.second)draw(head.first,head.second,offset,0);
     }
     for(const auto& door:s.doors){
         if(door.collision_only||IsMirrorBlocker(door,s.mirrors))continue;
@@ -73,6 +88,20 @@ void QuestScene::RecordMirrorCapture(VkCommandBuffer command,const Matrix4& proj
         const float angle=yaw-actor.base_yaw;
         draw(clip.first_vertex+frame*actor.vertex_count,actor.vertex_count,SubtractVector(destination,RotateYaw(actor.base_origin,angle)),angle);
     }
+    // Translucent sheets in the mirror. Lev4_Sneak2's James and Lily (Mover2) stand in the room with
+    // their back to Harry: only the glass shows them.
+    if(s.surface_pass.buffer&&HasErisedMirror(s.map_id)&&(s.surface_pass.pass.translucent.count||!s.surface_pass.pass.doors.empty())){
+        vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,s.mirror_capture_blend);
+        vkCmdBindVertexBuffers(command,0,1,&s.surface_pass.buffer,&zero);
+        draw(s.surface_pass.pass.translucent.first,s.surface_pass.pass.translucent.count,{},0);
+        for(const auto& entry:s.surface_pass.pass.doors){
+            if(entry.door>=s.doors.size()||!entry.translucent.count)continue;
+            const auto& door=s.doors[entry.door];
+            const auto origin=MoverPoint(door,{0,0,0});
+            const auto xaxis=SubtractVector(MoverPoint(door,{1,0,0}),origin);
+            draw(entry.translucent.first,entry.translucent.count,origin,std::atan2(-xaxis[2],xaxis[0]));
+        }
+    }
     vkCmdEndRenderPass(command);
     }
 }
@@ -91,7 +120,7 @@ void QuestScene::RecordMirrorComposite(VkCommandBuffer command,const Matrix4& pr
         push.plane={mirror.normal[0],mirror.normal[1],mirror.normal[2],0};
         push.object={mirror.center[0],mirror.center[1],mirror.center[2],
             std::max(.01F,std::abs(mirror.normal[2])*extent[0]+std::abs(mirror.normal[0])*extent[2])};
-        push.padding={std::max(.01F,extent[1]),std::abs(mirror.normal[1])>.9F?1.0F:0.0F,float(i),0};
+        push.padding={std::max(.01F,extent[1]),std::abs(mirror.normal[1])>.9F?1.0F:0.0F,float(i),mirror.blend_texture?1.0F:0.0F};
         push.params={closed?1.0F:2.0F,float(width),float(height),s.effects_clock.Seconds()};
         vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,closed?s.mirror_composite_pipeline:s.mirror_veil_pipeline);
         vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,s.mirror_layout,0,1,&s.descriptor_set,1,&s.abyss_disabled_offset);

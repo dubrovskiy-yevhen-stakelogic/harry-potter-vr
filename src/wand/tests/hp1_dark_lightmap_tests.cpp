@@ -1,4 +1,5 @@
 #include "../src/hp1_lightmap_repair.h"
+#include "../../quest/include/hpvr/quest_cook_compression.h" // schema-2 cooks
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -163,7 +164,8 @@ CachedAtlas ReadCachedAtlas(const std::filesystem::path &path) {
     Check(std::string_view(magic, 8) == "HPVRSCN1", "cache magic differs");
     Check(Integer(input, 4) == 1 && Integer(input, 4) == 45, "cache schema/revision differs");
     input.seekg(48);
-    Check(Integer(input, 4) == 1, "payload schema differs");
+    const auto payload_schema = Integer(input, 4);
+    Check(payload_schema == 1 || payload_schema == 2, "payload schema differs");
     for (int i = 0; i < 3; ++i)
         (void)Integer(input, 4);
     CachedAtlas result;
@@ -177,6 +179,23 @@ CachedAtlas ReadCachedAtlas(const std::filesystem::path &path) {
         (void)Integer(input, 4);
     const auto vertices = Integer(input, 8);
     Check(vertices <= 22000000, "vertex prefix limit");
+    if (payload_schema == 2) { // compact positions, attributes, textures, then the atlas.
+        for (int i = 0; i < 2; ++i) input.seekg(static_cast<std::streamoff>(Integer(input, 8)), std::ios::cur);
+        (void)Integer(input, 8);
+        input.seekg(static_cast<std::streamoff>(Integer(input, 8)), std::ios::cur);
+        const auto count = Integer(input, 8);
+        Check(result.width <= 4096 && result.height <= 4096 &&
+                  count == std::uint64_t(result.width) * result.height * 4,
+              "atlas prefix limit");
+        const auto blob_bytes = Integer(input, 8);
+        Check(blob_bytes <= 1024ULL * 1024ULL * 1024ULL, "atlas blob limit");
+        std::vector<std::uint8_t> blob(static_cast<std::size_t>(blob_bytes));
+        input.read(reinterpret_cast<char *>(blob.data()), static_cast<std::streamsize>(blob.size()));
+        Check(bool(input), "truncated atlas");
+        result.pixels.resize(static_cast<std::size_t>(count));
+        hpvr::quest::cook_compression::DecodeBytes(blob, result.pixels, 4);
+        return result;
+    }
     input.seekg(static_cast<std::streamoff>(vertices * 44), std::ios::cur);
     const auto textures = Integer(input, 8);
     Check(textures <= 256ULL * 256 * 256 * 4, "texture prefix limit");
@@ -337,9 +356,57 @@ void Owned(const std::filesystem::path &root, const std::filesystem::path &cache
     }
 }
 } // namespace
+// an atlas that only fits 4096 in index order is packed
+// tallest-first; one that fits 2048 in index order keeps its index-order layout.
+void PackingSynthetic() {
+    const auto make = [](const std::vector<std::pair<std::int32_t, std::int32_t>> &tiles) {
+        Fixture f;
+        f.topology.status = f.mesh.status = Hp1ProfileStatus::ok;
+        for (std::size_t i = 0; i < tiles.size(); ++i) {
+            Hp1BspSurface surface;
+            surface.light_map_index = static_cast<std::int32_t>(i);
+            f.topology.surfaces.push_back(surface);
+            Hp1LightMapIndex lm;
+            lm.u_clamp = tiles[i].first;
+            lm.v_clamp = tiles[i].second;
+            f.topology.light_maps.push_back(lm);
+            Hp1BspTriangle triangle;
+            triangle.surface_index = i;
+            f.mesh.triangles.push_back(triangle);
+        }
+        return f;
+    };
+    std::vector<std::pair<std::int32_t, std::int32_t>> mixed;
+    for (int i = 0; i < 4; ++i) {
+        mixed.push_back({1020, 1000});
+        mixed.push_back({1020, 10});
+    }
+    const auto f = make(mixed);
+    const auto layout = detail::MakeLightmapLayout(f.topology, f.mesh, f.mesh.triangles.size());
+    Check(layout.size == 2048, "index-order overflow repacks tallest-first into 2048");
+    for (std::size_t a = 0; a < mixed.size(); ++a)
+        for (std::size_t b = a + 1; b < mixed.size(); ++b) {
+            const auto &pa = layout.placements[a];
+            const auto &pb = layout.placements[b];
+            const bool apart = pa.x + std::uint32_t(mixed[a].first) <= pb.x ||
+                               pb.x + std::uint32_t(mixed[b].first) <= pa.x ||
+                               pa.y + std::uint32_t(mixed[a].second) <= pb.y ||
+                               pb.y + std::uint32_t(mixed[b].second) <= pa.y;
+            Check(apart, "repacked light maps do not overlap");
+            Check(pa.x + mixed[a].first < 2048 && pa.y + mixed[a].second < 2048,
+                  "repacked light map inside the atlas");
+        }
+    const auto kept = make({{1020, 10}, {1020, 1000}, {1020, 1000}});
+    const auto in_order = detail::MakeLightmapLayout(kept.topology, kept.mesh, 3);
+    Check(in_order.size == 2048 && in_order.placements[0].x == 2 && in_order.placements[0].y == 2 &&
+              in_order.placements[1].x == 1024 && in_order.placements[2].x == 2 &&
+              in_order.placements[2].y == 1004,
+          "an atlas that fits 2048 in index order keeps its layout");
+}
 int main(int argc, char **argv) {
     try {
         AbyssSynthetic();
+        PackingSynthetic();
         {
             auto radial = Synthetic();
             radial.actors.actors[0].location_unreal = {60, 0, 0};
@@ -381,7 +448,7 @@ int main(int argc, char **argv) {
             detail::RepairDarkLightmapAtlas(f.topology, f.mesh, f.actors, 2, 2, 512, 512, atlas);
         Check(result.status == Hp1ProfileStatus::ok && result.changed_texels == 0,
               "repeated repair is exact no-op");
-        const auto ambient = detail::encode_linear(0.085F);
+        const auto ambient = detail::encode_linear(0.085F / detail::kLightmapRange);  // the atlas stores lighting/kLightmapRange
         Check(atlas[(std::size_t(layout.placements[0].y) * 512 + layout.placements[0].x) * 4] ==
                   ambient,
               "equal positive and negative light cancel before encoding");

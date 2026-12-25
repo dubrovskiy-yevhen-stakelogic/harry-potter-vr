@@ -1,9 +1,11 @@
 # Offline voice casting
 
-Voice mode recognizes the complete spoken **Flipendo** locally using neural
-keyword spotting. It needs no account, online speech service or personal voice
-enrollment. It is experimental; testing covers the author and a second player's
-recording, not a representative range of accents or microphones.
+Voice mode recognizes the five campaign spells locally using neural keyword
+spotting: **Flipendo**, **Alohomora**, **Wingardium Leviosa**, **Incendio** and
+**Lumos**. It needs no account, online speech service or personal voice
+enrollment. It is experimental; testing does not cover a representative range of
+accents or microphones. What each spell was tested on is listed in
+[Voice vocabulary for five spells](../../docs/VOICE-FIVE-SPELLS.md).
 
 ## Dependencies and builds
 
@@ -58,14 +60,18 @@ off by default.
 
 ## Recognition and limitations
 
-The decoder uses eight complete pronunciation paths, beam size 16, keyword score 1,
-one trailing blank and a default keyword threshold of 0.25. The PRE P END O
-alternative has a stricter 0.35 threshold. These model scores are not calibrated
+The decoder uses complete pronunciation paths for each spell, beam size 16,
+keyword score 1, one trailing blank and a default keyword threshold of 0.25. A
+few alternatives have a stricter threshold (`#0.35`) or a lower score (`:0.5`). These model scores are not calibrated
 probabilities. Full keyword identity and bounded, monotonic word timing are
 checked before dispatch.
 
+Say **both** words of Wingardium Leviosa: neither word casts alone. During the
+lessons the pattern is always drawn; voice works at targets after the lesson.
+
 Fast speech, accents and room noise can still cause misses. Near-sounding speech,
-including “prepend a word” and a fast “fleet been dormant”, can trigger while an
+including “prepend a word” and a fast “fleet been dormant” for Flipendo, or “blue moss” for
+Lumos, can trigger while an
 eligible target is armed.
 The supported paths are whole-word alternatives, not suffix wildcards. Testing
 on two speakers does not establish reliability for every player or microphone.
@@ -89,11 +95,23 @@ decoder checks. Worker tests cover held-trigger repetition, long input, focus
 and permission changes, stale events, retries and exceptions. Mocked worker
 tests do not measure recognition accuracy.
 
+To check your own recordings, put them in one folder with the spell in each file
+name and run:
+
+```text
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\voice\CHECK-VOICE-CLIPS.ps1 -Path D:\voice-clips
+```
+
+It converts any format FFmpeg can read, prints how many repeats of each spell
+were recognized and counts false triggers for the other spells. Run
+`BUILD-VOICE-CHECKS.ps1 -Offline` once before the first use and again after the
+voice sources or the vocabulary change.
+
 Local PCM16 mono/16 kHz fixtures can be checked with:
 
 ```text
-hpvr_voice_keyword_probe MODEL_DIRECTORY RECORDING.raw [KEYWORD_THRESHOLD]
-hpvr_quest_voice_decoder_tests MODEL_DIRECTORY NEGATIVE.raw POSITIVE.raw [KEYWORD_THRESHOLD]
+hpvr_voice_keyword_probe MODEL_DIRECTORY RECORDING.raw [KEYWORD_THRESHOLD [SPELL]]
+hpvr_quest_voice_decoder_tests MODEL_DIRECTORY NEGATIVE.raw POSITIVE.raw [KEYWORD_THRESHOLD [SPELL=CLIP.raw...]]
 ```
 
 Include natural speech, quiet/fast variants, long waits, repeated commands and

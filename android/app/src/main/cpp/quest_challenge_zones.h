@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hpvr/hp1_gesture.h"
+#include "hpvr/quest_pain_zone.h"
 
 #include <algorithm>
 #include <array>
@@ -21,12 +22,24 @@ public:
         Query query;
         for (std::size_t zone = 0; zone < topology.zone_count; ++zone) {
             const auto reference = topology.zone_actor_references[zone];
+            query.zone_actors_[zone] = reference;
             const auto actor = std::ranges::find_if(census.actors,
                 [reference](const auto& item) { return item.actor_reference == reference; });
             if (actor == census.actors.end()) continue;
-            for (const auto& property : actor->serialized_properties)
+            for (const auto& property : actor->serialized_properties) {
                 if (EqualName(property.name, "bKillZone") && property.boolean_value_serialized && property.boolean_value)
                     query.lethal_[zone] = true;
+                // ZoneInfo pain (DamagePerSec != 0 implies bPainZone).
+                if (EqualName(property.name, "bPainZone") && property.boolean_value_serialized && property.boolean_value)
+                    query.pain_[zone].pain = true;
+                if (EqualName(property.name, "DamagePerSec") && property.value.size() == 4) {
+                    std::int32_t value = 0;
+                    for (std::size_t i = 0; i < 4; ++i) value |= std::int32_t(property.value[i]) << (8 * i);
+                    query.pain_[zone].damage_per_second = std::clamp(value, -100000, 100000);
+                }
+            }
+            query.pain_[zone] = pain_zone::Normalize(query.pain_[zone]);
+            query.pain_[zone].kill = query.lethal_[zone];
         }
         query.zone_count_ = static_cast<std::uint8_t>(topology.zone_count);
         query.nodes_.reserve(topology.nodes.size());
@@ -66,6 +79,20 @@ public:
         const auto zone = ZoneAt(point_unreal);
         return zone.has_value() && lethal_[*zone];
     }
+    // Authored zone pain at a point (Unreal XYZ).
+    [[nodiscard]] pain_zone::Zone PainAt(const std::array<float, 3>& point_unreal) const {
+        const auto zone = ZoneAt(point_unreal);
+        return zone.has_value() ? pain_[*zone] : pain_zone::Zone{};
+    }
+    [[nodiscard]] std::size_t pain_count() const {
+        return static_cast<std::size_t>(std::ranges::count_if(pain_, [](const auto& z) { return z.pain; }));
+    }
+    // ZoneInfo actor reference of the leaf holding the point
+    // (0 = none or the level's default zone without an actor).
+    [[nodiscard]] std::int32_t ZoneActorAt(const std::array<float, 3>& point_unreal) const {
+        const auto zone = ZoneAt(point_unreal);
+        return zone.has_value() ? zone_actors_[*zone] : 0;
+    }
     [[nodiscard]] std::size_t lethal_count() const {
         return static_cast<std::size_t>(std::ranges::count(lethal_, true));
     }
@@ -87,6 +114,8 @@ private:
     }
     std::vector<Node> nodes_;
     std::array<bool, 64> lethal_{};
+    std::array<pain_zone::Zone, 64> pain_{};
+    std::array<std::int32_t, 64> zone_actors_{};
     std::uint8_t zone_count_ = 0;
 };
 

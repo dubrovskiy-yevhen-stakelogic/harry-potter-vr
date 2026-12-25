@@ -121,6 +121,28 @@ int main(){
         Check(decoded.prop_aim.size()==1&&decoded.knights[0].frames==2&&
             decoded.targets[0].actor_reference==21,"all auxiliary draw and collision data preserved");
 
+        { // schema-1 (raw) cooks still load and decode to the same arrays as schema 2.
+            const auto legacy=directory.path/"legacy.cache";
+            {cache::Writer writer(legacy,1,0x123456789abcULL);UnsafePayload(writer,source);writer.Finish();}
+            PreparedGeometry old_cook;Check(Load(legacy,old_cook),"legacy raw schema still loads");
+            Check(old_cook.vertices.size()==decoded.vertices.size()&&
+                std::memcmp(old_cook.vertices.data(),decoded.vertices.data(),decoded.vertices.size()*sizeof(GpuVertex))==0&&
+                old_cook.textures==decoded.textures&&old_cook.lightmaps==decoded.lightmaps,"compact and raw schemas decode identically");
+            Check(PreparedPayloadDigest(old_cook)==PreparedPayloadDigest(source),"payload digest is stable across schemas");
+            const auto bytes=FileBytes(original);
+            {cache::Reader reader(original,1,0x123456789abcULL);Check(reader.U32()==prepared_codec::kCompactSchema,"writer emits compact schema");}
+            Check(bytes.size()<FileBytes(legacy).size(),"compact payload is smaller than raw");
+            // Structural corruption (vertex count, blob magic, element size) behind a
+            // valid envelope checksum must never load; the envelope checksum covers the rest.
+            for(const std::size_t at:{std::size_t(48+56),std::size_t(48+56+8+8),std::size_t(48+56+8+8+4)}){
+                auto corrupt=Fixture();PreparedGeometry live=corrupt;
+                const auto path=directory.path/("compact-corrupt-"+std::to_string(at));
+                {cache::Writer writer(path,1,0x123456789abcULL);
+                    std::vector<std::uint8_t> payload(bytes.begin()+48,bytes.end());payload[at-48]^=0x5A;
+                    writer.Raw(payload.data(),payload.size());writer.Finish();}
+                Check(!Load(path,live)&&live.vertices.size()==corrupt.vertices.size(),"corrupt compact payload rejected");
+            }
+        }
         for(const std::uint64_t reserve:std::array<std::uint64_t,3>{32,prepared_codec::kMaxFrontendVertexReserve,prepared_codec::kMaxRuntimeVertexReserve}){
             PreparedGeometry reserved;
             Check(Load(original,reserved,reserve),"reserved candidate loads and validates");
@@ -130,6 +152,9 @@ int main(){
                 "frontend vertices reserved before payload read");
             Check(reserved.textures.capacity()>=prepared_codec::kTextureCapacityBytes,
                 "all supported texture layers reserved before payload read");
+            // A full 256-layer world still has room for the frontend's layers.
+            Check(prepared_codec::ReservedTextureBytes(prepared_codec::kTextureCapacityBytes)==416ULL*256*256*4&&
+                prepared_codec::ReservedTextureBytes(0)==prepared_codec::kTextureCapacityBytes,"frontend layers reserved past 256");
             const auto reserved_path=directory.path/("reserved-"+std::to_string(reserve));
             {cache::Writer writer(reserved_path,1,0x123456789abcULL);
                 WritePreparedGeometry(writer,reserved);writer.Finish();}

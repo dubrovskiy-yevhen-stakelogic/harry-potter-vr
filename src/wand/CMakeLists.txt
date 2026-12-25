@@ -111,6 +111,9 @@ if(BUILD_TESTING AND NOT ANDROID)
     )
     target_link_libraries(hpvr_hp1_textured_bsp_probe PRIVATE hpvr_wand)
 
+    add_executable(hpvr_hp1_sky_probe tools/hp1_sky_probe.cpp)  # sky / backdrop census
+    target_link_libraries(hpvr_hp1_sky_probe PRIVATE hpvr_wand)
+
     add_executable(hpvr_hp1_actor_census
         tools/hp1_actor_census.cpp
     )
@@ -202,6 +205,19 @@ if(BUILD_TESTING AND NOT ANDROID)
     add_test(NAME hpvr_hp1_dark_lightmap_tests COMMAND hpvr_hp1_dark_lightmap_tests)
     target_link_libraries(hpvr_hp1_dark_zone_ambient_tests PRIVATE hpvr_wand)
     add_test(NAME hpvr_hp1_dark_zone_ambient_tests COMMAND hpvr_hp1_dark_zone_ambient_tests)
+    add_executable(hpvr_hp1_dynamic_lightmap_tests tests/hp1_dynamic_lightmap_tests.cpp)
+    target_link_libraries(hpvr_hp1_dynamic_lightmap_tests PRIVATE hpvr_wand)
+    add_test(NAME hpvr_hp1_dynamic_lightmap_tests COMMAND hpvr_hp1_dynamic_lightmap_tests)
+    if(DEFINED HPVR_HP1_DATA_ROOT AND EXISTS "${HPVR_HP1_DATA_ROOT}/Maps/Lev4_Sneak2.unr")
+        add_test(NAME hpvr_hp1_dynamic_lightmap_owned_tests COMMAND hpvr_hp1_dynamic_lightmap_tests
+            "${HPVR_HP1_DATA_ROOT}" Lev_Tut1b Lev2_Fire2 Lev4_Sneak Lev4_Sneak2 Lev5_Final)
+    endif()
+    add_executable(hpvr_hp1_fire_wheel_tests tests/hp1_fire_wheel_tests.cpp)
+    target_link_libraries(hpvr_hp1_fire_wheel_tests PRIVATE hpvr_wand)
+    add_test(NAME hpvr_hp1_fire_wheel_tests COMMAND hpvr_hp1_fire_wheel_tests)
+    if(DEFINED HPVR_HP1_DATA_ROOT AND EXISTS "${HPVR_HP1_DATA_ROOT}/System/HPParticle.u")
+        add_test(NAME hpvr_hp1_fire_wheel_owned_tests COMMAND hpvr_hp1_fire_wheel_tests "${HPVR_HP1_DATA_ROOT}")
+    endif()
     add_test(NAME hpvr_wand_tests COMMAND hpvr_wand_tests)
     add_test(NAME hpvr_hp1_gesture_tests COMMAND hpvr_hp1_gesture_tests)
 endif()

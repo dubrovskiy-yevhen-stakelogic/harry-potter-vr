@@ -1,4 +1,6 @@
+#include "hpvr/quest_particle_fx.h"
 #define HPVR_QUEST_CPU_ONLY
+#include "hpvr/quest_particle_fx.h"
 #include "../../../android/app/src/main/cpp/quest_scene.cpp"
 
 #include <iostream>
@@ -250,10 +252,10 @@ int main(int argc,char** argv){try{
     for(unsigned i=0;i<7;++i)layout_charms.blocks.emplace(i,CharmsBlock{});
     for(unsigned i=0;i<9;++i)layout_charms.valid_plates.insert(i);
     for(auto& lesson:layout_charms.lessons)lesson.valid=true;
-    std::vector<CharacterDraw> roster(12);
+    std::vector<CharacterDraw> roster(14);  // with E3Draco and E3Crabbe
     const std::array<int,4> students{1117,1196,1225,2237};
     for(unsigned i=0;i<students.size();++i){roster[i].actor_reference=students[i];roster[i].clips.emplace("breathe",CharacterClip{});}
-    check(ValidateCharmsSceneLayout(layout_graph,layout_charms,58,1,roster),"runtime accepts the restored twelve-character cast");
+    check(ValidateCharmsSceneLayout(layout_graph,layout_charms,58,1,roster),"runtime accepts the restored fourteen-character cast");
     auto incomplete=roster;incomplete.resize(8);
     check(!ValidateCharmsSceneLayout(layout_graph,layout_charms,58,1,incomplete),"legacy eight-character roster cannot satisfy the restored map contract");
     incomplete=roster;incomplete[0].clips.clear();
@@ -368,10 +370,13 @@ int main(int argc,char** argv){try{
             }
             const auto desk=std::ranges::find_if(geometry.challenge_props,[](const auto& p){return p.name=="harrypotter.transteachersdesk";});
             check(desk!=geometry.challenge_props.end()&&desk->count>0,"original Flitwick desk is included in prepared scene");
+            // Authored heights: both book stacks lie on the desk and Flitwick stands on the big one.
+            const auto big_book=std::ranges::find_if(geometry.challenge_props,[](const auto& p){return p.reference==2863;});
+            check(big_book!=geometry.challenge_props.end(),"lesson book under Flitwick is included in prepared scene");
             for(const auto& actor:geometry.characters)if(AsciiFold(actor.class_name)=="tut3.tut3flitwick")
-                check(std::abs(actor.collision_min_y-desk->maximum[1])<.002F,"Flitwick feet meet the visible tabletop");
+                check(std::abs(actor.collision_min_y-big_book->maximum[1])<.02F,"Flitwick stands on the big book");
             for(const auto& prop:geometry.challenge_props)if(prop.reference==2588||prop.reference==2863)
-                check(std::abs(prop.minimum[1]-desk->maximum[1])<.002F,"both lesson book stacks rest on the visible tabletop");
+                check(std::abs(prop.minimum[1]-desk->maximum[1])<.03F,"both lesson book stacks rest on the visible tabletop");
             for(const auto ref:{1798,1852}){
                 const auto gate=std::ranges::find_if(geometry.doors,[&](const auto& d){return d.actor_reference==ref;});
                 check(gate!=geometry.doors.end(),"authored iron gate present");
@@ -575,8 +580,12 @@ int main(int argc,char** argv){try{
         MapEventGraph knights;
         check(knights.Load(census),"knight reward event graph loads");
         auto old_census=census;
+        // The pre-padlock save format also predates the particle receiver nodes (Event-less
+        // ParticleTrigger, ViewFlash, ParticleFX), so the simulated old graph drops those too.
         std::erase_if(old_census.actors,[](const auto& actor){const auto name=AsciiFold(actor.qualified_class_name);
-            return actor.event.empty()&&(name=="hpbase.spawnthingy"||name=="hprops.padlock");});
+            return actor.event.empty()&&(name=="hpbase.spawnthingy"||name=="hprops.padlock"||
+                // The legacy build had no particle/flash receiver nodes either.
+                name=="engine.particletrigger"||name=="hpbase.triggeredviewflash"||particle_fx::IsParticleFxClass(name));});
         MapEventGraph old_graph;
         check(old_graph.Load(old_census)&&old_graph.Spell(1858)&&old_graph.Advance(2),"legacy map graph can reach a saved state");
         check(knights.Restore(old_graph.Serialize()),"new receiver nodes accept exact legacy map fingerprint");

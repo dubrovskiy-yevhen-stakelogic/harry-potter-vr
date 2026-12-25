@@ -141,8 +141,8 @@ int main(int argc,char** argv){try{
         Check(max_step<.08F,"knight one-shot wrapped back to first pose");
     }
     std::cout<<"C26_KNIGHTS=PASS actors=6 frames_each=380 animated=YES feet=STABLE\n";
-    Check(fixture_actors==54,"fixture count");Check(world.flames.size()==86,"wick count");
+    Check(fixture_actors==78,"fixture count");Check(world.flames.size()==198,"wick count");
     for(const auto& f:world.flames)Check(std::isfinite(f.position[1]),"wick invalid");
-    std::cout<<"C25_FIXTURES=PASS actors=54 tables=8 candle_wicks=76 torch_emitters=10\n";
+    std::cout<<"C25_FIXTURES=PASS actors=78 flames=198 torch_emitters=10\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

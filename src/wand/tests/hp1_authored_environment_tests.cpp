@@ -20,7 +20,7 @@ int main(int argc,char** argv){try{
         Byte("AmbientBrightness",50),Byte("AmbientHue",160),Byte("AmbientSaturation",200)};
     actors.actors.push_back(courtyard);
     const auto expected=Hp1SerializedZoneAmbient(courtyard);
-    Check(expected&&(*expected)[2]>(*expected)[0]&&(*expected)[0]>.15F,"authored courtyard ambient is cool, not warm fallback");
+    Check(expected&&(*expected)[2]>(*expected)[0]&&(*expected)[0]>.15F*kZoneAmbientScale/* the authored ambient is scaled */,"authored courtyard ambient is cool, not warm fallback");
     const Hp1AuthoredZoneAmbient policy(top,actors,true);
     Check(policy.Sample({1,0,0})==expected,"visible-side courtyard receives authored ambient");
     Check(!policy.Sample({-1,0,0}),"sky zone without explicit ambient retains separate treatment");

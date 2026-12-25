@@ -4,7 +4,7 @@
 namespace hpvr::quest {
 bool PlanarMirrorTarget::Create(VkPhysicalDevice physical,VkDevice device,unsigned width,unsigned height,VkFormat color,VkFormat depth,unsigned layers){
     Destroy();device_=device;
-    layers=std::max(1U,layers);framebuffers_.resize(layers);layer_views_.resize(layers);
+    layers=std::max(1U,layers);framebuffers_.resize(layers);layer_views_.resize(layers);written_.assign(layers,false);
     const float scale=std::min(.5F,1024.0F/float(std::max(width,height)));
     width_=std::max(1U,unsigned(float(width)*scale));height_=std::max(1U,unsigned(float(height)*scale));
     const auto make=[&](){
@@ -22,7 +22,7 @@ bool PlanarMirrorTarget::Create(VkPhysicalDevice physical,VkDevice device,unsign
             VkMemoryAllocateInfo alloc{};alloc.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;alloc.allocationSize=req.size;alloc.memoryTypeIndex=type;
             if(vkAllocateMemory(device,&alloc,nullptr,&memory_[i])!=VK_SUCCESS||vkBindImageMemory(device,images_[i],memory_[i],0)!=VK_SUCCESS)return false;
             VkImageViewCreateInfo view{};view.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;view.image=images_[i];view.viewType=i?VK_IMAGE_VIEW_TYPE_2D:VK_IMAGE_VIEW_TYPE_2D_ARRAY;view.format=image.format;
-            view.subresourceRange={i?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,i?1:layers};
+            view.subresourceRange={VkImageAspectFlags(i?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT),0,1,0,i?1:layers};
             if(vkCreateImageView(device,&view,nullptr,&views_[i])!=VK_SUCCESS)return false;
             if(!i)for(unsigned layer=0;layer<layers;++layer){
                 view.viewType=VK_IMAGE_VIEW_TYPE_2D;view.subresourceRange.baseArrayLayer=layer;view.subresourceRange.layerCount=1;
@@ -72,6 +72,11 @@ void PlanarMirrorTarget::Begin(VkCommandBuffer command,unsigned layer) const {
     VkRenderPassBeginInfo begin{};begin.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;begin.renderPass=pass_;begin.framebuffer=framebuffers_.at(layer);
     begin.renderArea.extent={width_,height_};begin.clearValueCount=2;begin.pClearValues=clear.data();
     vkCmdBeginRenderPass(command,&begin,VK_SUBPASS_CONTENTS_INLINE);
+    written_.at(layer)=true;
+}
+void PlanarMirrorTarget::EnsureLayer(VkCommandBuffer command,unsigned layer) const {
+    if(written_.at(layer))return;
+    Begin(command,layer);vkCmdEndRenderPass(command);
 }
 void PlanarMirrorTarget::Destroy(){
     if(!device_)return;

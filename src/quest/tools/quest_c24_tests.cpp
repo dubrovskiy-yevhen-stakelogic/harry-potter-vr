@@ -20,7 +20,8 @@ int main(int argc,char** argv){try{
             p=AddVector(p,move.displacement);peak=std::max(peak,p[1]);
             Check(!OverlapsCollisionWall(triangles,p),"jump penetrates solid");}
         Check(!jump.active&&std::abs(p[1]-kPlayerCapsuleHalfHeightMeters)<0.002F,"jump landing failed");
-        Check(peak-kPlayerCapsuleHalfHeightMeters>0.93F&&peak-kPlayerCapsuleHalfHeightMeters<0.96F,"jump apex changes with frame rate");
+        // Retail apex: JumpZ 245 uu/s under ZoneGravity -512 = 58.6 uu (1.172 m) same numbers
+        Check(peak-kPlayerCapsuleHalfHeightMeters>1.15F&&peak-kPlayerCapsuleHalfHeightMeters<1.19F,"jump apex changes with frame rate");
     }
     Quad(v,1.9F,-4,4,-4,4);triangles=BuildCollisionTriangles(v,static_cast<std::uint32_t>(v.size()));
     JumpMotion jump;std::array<float,3> p{0,kPlayerCapsuleHalfHeightMeters,0};

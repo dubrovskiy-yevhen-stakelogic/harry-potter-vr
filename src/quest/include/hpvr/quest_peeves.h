@@ -35,6 +35,12 @@ inline bool Activate(Motion& m){
     if(m.phase!=Phase::Dormant)return false;
     m=Motion{};m.phase=Phase::Grab;return true;
 }
+// tut3Peeves.waitforTriggerLumos.Trigger: gotostate('patrol') directly
+// (Lev3_Lumos; no grab, boss camera or attackCamera intro float).
+inline bool ActivatePatrol(Motion& m){
+    if(!Activate(m))return false;
+    m.phase=Phase::Patrol;return true;
+}
 inline bool Hit(Motion& m){
     if(!Vulnerable(m))return false;
     --m.hits_left;m.phase=Phase::Hit;m.elapsed=0;return true;

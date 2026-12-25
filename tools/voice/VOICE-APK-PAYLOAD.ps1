@@ -27,7 +27,7 @@ function Assert-HpvrApkPayload($Archive, [bool]$VoiceBuild, [string]$VoiceManife
             if ($hash -cne $voiceAssets[$relative]) { throw "Voice asset SHA-256 mismatch: $name" }
             continue
         }
-        if ($name -notmatch '^(AndroidManifest\.xml|resources\.arsc|classes(?:[0-9]+)?\.dex|lib/arm64-v8a/(?:libhpvr_quest|libopenxr_loader)\.so|META-INF/[^\r\n]+|res/[^\r\n]+)$') {
+        if ($name -notmatch '^(AndroidManifest\.xml|resources\.arsc|classes(?:[0-9]+)?\.dex|lib/arm64-v8a/(?:libhpvr_quest|libhpvr_prepare_scene|libhpvr_prepare_audio|libopenxr_loader)\.so|META-INF/[^\r\n]+|res/[^\r\n]+)$') {
             throw "Unexpected APK payload (game data must remain outside the APK): $name"
         }
     }

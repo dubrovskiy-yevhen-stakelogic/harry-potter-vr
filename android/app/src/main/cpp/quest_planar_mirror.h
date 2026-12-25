@@ -11,6 +11,8 @@ public:
     void Destroy();
     void Bind(VkDescriptorSet set) const;
     void Begin(VkCommandBuffer command,unsigned layer) const;
+    // The composite binds the whole array, so a skipped layer needs one cleared pass first.
+    void EnsureLayer(VkCommandBuffer command,unsigned layer) const;
     VkRenderPass Pass() const {return pass_;}
     unsigned Width() const {return width_;}
     unsigned Height() const {return height_;}
@@ -19,6 +21,7 @@ private:
     VkRenderPass pass_=VK_NULL_HANDLE;
     std::vector<VkFramebuffer> framebuffers_;
     std::vector<VkImageView> layer_views_;
+    mutable std::vector<bool> written_;
     VkSampler sampler_=VK_NULL_HANDLE;
     std::array<VkImage,2> images_{};
     std::array<VkImageView,2> views_{};

@@ -38,7 +38,16 @@ inline bool Activate(Battle& b,const Point& position,const Route& route){
     if(!FinitePoint(position)||!ValidRoute(route)||b.motion.phase!=Phase::Dormant)return false;
     b=Battle{};b.position=position;return Activate(b.motion);
 }
+// Lev3_Lumos: patrol starts at once along the entrance (firstPath -> station).
+inline bool ActivatePatrol(Battle& b,const Point& position,const Route& route){
+    if(!FinitePoint(position)||!ValidRoute(route)||b.motion.phase!=Phase::Dormant)return false;
+    b=Battle{};b.position=position;return ActivatePatrol(b.motion);
+}
 inline bool Hit(Battle& b){return Hit(b.motion);}
+// tut3Peeves.uc: waitforTriggerLumos.Trigger leaves `playerHarry.BossTarget = self`
+// commented out; state attackHarry (first arrival at the station) sets it, dieing clears it.
+// HPHud draws the enemy bar only while BossTarget is set.
+inline bool LumosBossTarget(const Battle& b){return Active(b.motion)&&b.entrance_flown;}
 inline float SegmentDistanceSquared(const Point& from,const Point& to,const Point& point){
     float length=0,dot=0;
     for(unsigned i=0;i<3;++i){const float d=to[i]-from[i];length+=d*d;dot+=(point[i]-from[i])*d;}

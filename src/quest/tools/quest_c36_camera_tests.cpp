@@ -1,5 +1,5 @@
 #include "hpvr/quest_cinematic.h"
-#include "hpvr/quest_demo.h"
+#include "hpvr/quest_welcome.h"
 
 #include <cmath>
 #include <iostream>
@@ -92,7 +92,7 @@ void TestActorCamera(){
     auto reference=Pose({0,1.6F,0},.4F);
     auto local=Pose({.2F,1.4F,-.1F},.7F,.3F);
     ViewPose camera,mapped_head,left=local,right=local,mapped_left,mapped_right;
-    Check(BuildDemoActorEye({4,2,-7},1.1F,eye_height,&camera),"Harry eye pose");
+    Check(BuildActorEye({4,2,-7},1.1F,eye_height,&camera),"Harry eye pose");
     Check(Near(camera.position[1],2+eye_height),"eye height measured from actor feet");
     Matrix4 local_matrix{};Check(BuildRigidTransform(local,&local_matrix),"tracked head matrix");
     for(unsigned i=0;i<3;++i){left.position[i]-=local_matrix[i]*ipd*.5F;right.position[i]+=local_matrix[i]*ipd*.5F;}
@@ -110,17 +110,17 @@ void TestActorCamera(){
     Check(!Near(expected[9],actual[9]),"physical head pitch is not overwritten by actor yaw");
 
     ViewPose moved_camera,moved_head;
-    Check(BuildDemoActorEye({8,3,-2},1.1F,eye_height,&moved_camera)&&
+    Check(BuildActorEye({8,3,-2},1.1F,eye_height,&moved_camera)&&
           MapCinematicEye(local,local,moved_camera,reference,&moved_head),"moving Harry camera");
     for(unsigned i=0;i<3;++i)Check(Near(moved_head.position[i]-mapped_head.position[i],moved_camera.position[i]-camera.position[i]),"camera follows actor motion not old seated body");
-    Check(!BuildDemoActorEye({0,0,0},0,0,&camera),"reject zero eye height");
-    Check(!BuildDemoActorEye({0,0,0},std::numeric_limits<float>::quiet_NaN(),eye_height,&camera),"reject invalid actor yaw");
+    Check(!BuildActorEye({0,0,0},0,0,&camera),"reject zero eye height");
+    Check(!BuildActorEye({0,0,0},std::numeric_limits<float>::quiet_NaN(),eye_height,&camera),"reject invalid actor yaw");
 
     // Firstperson return uses the actual tracked offset and yaw. Physical pitch
     // and roll survive because locomotion transforms the original tracked pose.
     for(float actor_yaw:{-2.1F,0.0F,1.5F}){
-        Check(BuildDemoActorEye({8,3,-2},actor_yaw,eye_height,&camera),"return actor heading");
-        DemoCameraReturn ret;
+        Check(BuildActorEye({8,3,-2},actor_yaw,eye_height,&camera),"return actor heading");
+        CameraReturn ret;
         Check(ret.Capture(camera,local,reference)&&ret.valid,"capture actual firstperson return");
         Check(MapCinematicEye(local,local,camera,reference,&mapped_head),"displayed final firstperson head");
         auto position=camera.position;for(unsigned i=0;i<3;++i)position[i]+=ret.offset[i];

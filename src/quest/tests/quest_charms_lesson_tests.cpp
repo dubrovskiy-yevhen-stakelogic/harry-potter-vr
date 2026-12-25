@@ -1,4 +1,6 @@
 #include "hpvr/quest_charms_lesson.h"
+#include "hpvr/quest_lesson_speech.h"
+#include <algorithm>
 
 #include <iostream>
 #include <limits>
@@ -75,7 +77,7 @@ int main(int argc, char** argv) {
         Check(session.Submit(metadata, std::numeric_limits<float>::quiet_NaN()) == AttemptResult::ignored,
               "Non-finite scores ignored");
         Check(session.Submit(metadata, 2) == AttemptResult::ignored, "Out-of-range scores ignored");
-        const std::array<LessonMetadata,2> session_lessons{metadata,ParseLesson(Actor(true),defaults,wing)};
+        const std::array<LessonMetadata,kLessonSpellCount> session_lessons{metadata,ParseLesson(Actor(true),defaults,wing),{}};
         Check(ValidSession(session_lessons,{},-1,false),"Fresh unstarted checkpoint is valid");
         Check(ValidSession(session_lessons,session,0,false),"Active first lesson round is valid");
         auto invalid_session=session;invalid_session.points=50;
@@ -97,9 +99,22 @@ int main(int argc, char** argv) {
         Check(ValidSession(session_lessons,session,-1,false),"Perfect completed checkpoint validates");
         invalid_session=session;invalid_session.finished=invalid_session.learned=false;
         Check(!ValidSession(session_lessons,invalid_session,0,false),"Fourth round must be terminal");
+        // Incendio (slot 2, lesson_best[3]): an unplaced lesson never validates
+        // an active session; out-of-range slots fail closed.
+        session.Begin();
+        Check(!ValidSession(session_lessons,session,2,false)&&!ValidSession(session_lessons,session,3,false),
+              "Unplaced Incendio lesson and unknown slots are rejected");
+        {
+            Spell spell{};
+            Check(LessonSpell("spellIncendio",&spell)&&spell==Spell::incendio&&LessonPattern(spell)=="incendiopattern"&&
+                  !LessonSpell("spelllumos",&spell)&&RequiredLessons(true)==3U&&RequiredLessons(false)==4U,
+                  "Incendio lesson spell, gesture and required slot");
+        }
         if (argc == 2) {
             const std::filesystem::path root(argv[1]);
-            const auto lessons = LoadLessons(root, wand::inspect_hp1_actor_visuals(root / "Maps/Lev_Tut3.unr"));
+            const auto taught = LoadLessons(root, wand::inspect_hp1_actor_visuals(root / "Maps/Lev_Tut3.unr"));
+            Check(!taught[2].valid, "Lev_Tut3 places no Incendio lesson");
+            const std::array<LessonMetadata, 2> lessons{taught[0], taught[1]};
             for (const auto& lesson : lessons) {
                 Check(lesson.valid, lesson.error.c_str());
                 Check(lesson.draw_seconds == 12 && lesson.house_points == std::array<unsigned, 4>{5,10,15,20},
@@ -109,6 +124,26 @@ int main(int argc, char** argv) {
                   lessons[1].actor_reference == 3237 && lessons[1].teacher_reference == 565,
                   "Owned lesson roles match authored map");
             std::cout << "OWNED_CHARMS_LESSONS=PASS lessons=2 rounds=4 max_points_each=50\n";
+            // Lev2_Inc_A SpellLearnTrigger1: Sprout teaches Incendio (DrawTime 10).
+            const auto census = wand::inspect_hp1_actor_visuals(root / "Maps/Lev2_Inc_A.unr");
+            const auto incendio = LoadLessons(root, census, kIncendioLessons);
+            const auto& lesson = incendio[2];
+            Check(lesson.valid, lesson.error.c_str());
+            Check(!incendio[0].valid && !incendio[1].valid, "Lev2_Inc_A teaches only Incendio");
+            const auto teacher = std::ranges::find_if(census.actors, [&](const auto& a) { return a.actor_reference == lesson.teacher_reference; });
+            Check(teacher != census.actors.end() && teacher->object_name == "H2Sprout0", "Sprout (H2Sprout0) teaches Incendio");
+            Check(lesson.spell == Spell::incendio && lesson.draw_seconds == 10 && lesson.event == "EndCut" &&
+                  lesson.house_points == std::array<unsigned, 4>{5,10,15,20} &&
+                  lesson.pass_marks == std::array<float, 4>{.5F,.65F,.8F,.95F}, "Owned Incendio lesson keeps authored time, event and awards");
+            LessonSession incendio_session; incendio_session.Begin();
+            Check(ValidSession(incendio, incendio_session, 2, false), "Active Incendio lesson validates");
+            for (unsigned round = 0; round < 4; ++round) (void)incendio_session.Submit(lesson, 1);
+            Check(ValidSession(incendio, incendio_session, 2, true) && ValidSession(incendio, incendio_session, -1, false),
+                  "A save after the Incendio lesson loads (map 6)");
+            auto forged = incendio_session; forged.points = 49;
+            Check(!ValidSession(incendio, forged, -1, false), "Finished lesson points still have to add up");
+            std::cout << "OWNED_INCENDIO_LESSON=PASS teacher=" << teacher->object_name << " draw=" << lesson.draw_seconds
+                      << " intro=" << LessonLine(lesson, "LessonIntro") << '\n';
         }
         std::cout << "CHARMS_LESSONS=PASS\n";
     } catch (const std::exception& error) {

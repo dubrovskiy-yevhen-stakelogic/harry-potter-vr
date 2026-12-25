@@ -29,8 +29,9 @@ std::vector<std::int16_t> ReadRaw(const std::filesystem::path& path) {
     return data;
 }
 bool Decode(hpvr::quest::QuestVoiceDecoder& decoder, const std::vector<std::int16_t>& pcm,
-            unsigned leading_silence_blocks = 15) {
-    Check(decoder.Begin(), "start independent microphone attempt");
+            unsigned leading_silence_blocks = 15,
+            hpvr::quest::VoiceSpell spell = hpvr::quest::VoiceSpell::Flipendo) {
+    Check(decoder.Begin(spell), "start independent microphone attempt");
     // Include a short leading/trailing silence as a real armed capture does.
     std::array<std::int16_t, 320> silence{};
     float seconds = 0;
@@ -101,16 +102,49 @@ void CheckRepeatedNegativePrefix(hpvr::quest::QuestVoiceDecoder& decoder,
     Check(matched, "correct word is recognized after repeated unrelated speech in the same attempt");
     decoder.End();
 }
+// Every castable spell gets the same acoustic negatives, and
+// an optional SPELL=clip.raw fixture must cast only its own spell.
+void CheckAllSpells(hpvr::quest::QuestVoiceDecoder& decoder,
+                    const std::vector<std::int16_t>& negative,
+                    const std::vector<std::int16_t>& noise,
+                    const std::vector<std::int16_t>& impulses) {
+    using hpvr::quest::kVoiceSpells;
+    Check(!decoder.Begin(static_cast<hpvr::quest::VoiceSpell>(kVoiceSpells.size())),
+          "an unassigned spell id has no keyword list and cannot start");
+    for (const auto spell : kVoiceSpells) {
+        Check(!Decode(decoder, std::vector<std::int16_t>(6 * 16000), 15, spell), "silence never casts any spell");
+        Check(!Decode(decoder, noise, 15, spell), "non-speech noise never casts any spell");
+        Check(!Decode(decoder, impulses, 15, spell), "loud impulses never cast any spell");
+        Check(!Decode(decoder, negative, 15, spell), "unrelated spoken words cast no spell");
+        std::cout << "spell " << hpvr::quest::VoiceKeyword(spell) << ": negatives rejected\n";
+    }
+}
+bool ParseSpell(const std::string& name, hpvr::quest::VoiceSpell* spell) {
+    for (const auto candidate : hpvr::quest::kVoiceSpells)
+        if (hpvr::quest::VoiceKeyword(candidate) == name) { *spell = candidate; return true; }
+    return false;
+}
+void CheckSpellFixture(hpvr::quest::QuestVoiceDecoder& decoder, const std::string& argument) {
+    const auto split = argument.find('=');
+    hpvr::quest::VoiceSpell own{};
+    Check(split != std::string::npos && ParseSpell(argument.substr(0, split), &own),
+          "spell fixture is SPELL=PATH with a castable spell name");
+    const auto clip = ReadRaw(argument.substr(split + 1));
+    Check(Decode(decoder, clip, 15, own), "spell fixture casts its own spell");
+    for (const auto other : hpvr::quest::kVoiceSpells)
+        if (other != own) Check(!Decode(decoder, clip, 15, other), "spell fixture never casts another spell");
+    std::cout << "spell " << hpvr::quest::VoiceKeyword(own) << ": fixture accepted, other spells rejected\n";
+}
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
-        if (argc < 2) throw std::runtime_error("usage: voice_decoder_tests MODEL_DIRECTORY [UNRELATED_PCM16K [FLIPENDO_PCM16K [KEYWORD_THRESHOLD]]]");
+        if (argc < 2) throw std::runtime_error("usage: voice_decoder_tests MODEL_DIRECTORY [UNRELATED_PCM16K [FLIPENDO_PCM16K [KEYWORD_THRESHOLD [SPELL=PCM16K...]]]]");
         hpvr::quest::QuestVoiceDecoder decoder;
         Check(!decoder.loaded() && !decoder.Begin(), "unconfigured backend cannot report a keyword");
         Check(!decoder.Load(argv[1], -1) && !decoder.loaded(), "invalid threshold cannot load a model");
         const auto begin = std::chrono::steady_clock::now();
-        const double threshold = argc >= 5 ? std::stod(argv[4]) : hpvr::quest::kVoiceKeywordThreshold;
+        const double threshold = argc >= 5 && argv[4][0] != '\0' ? std::stod(argv[4]) : hpvr::quest::kVoiceKeywordThreshold;
         Check(decoder.Load(argv[1], threshold), "licensed neural model and fixed keyword load");
         Check(decoder.Stats().steps == 0 && decoder.Stats().keyword_hits == 0,
               "new acoustic model starts numeric counters at zero");
@@ -125,7 +159,12 @@ int main(int argc, char** argv) {
         const auto negative = spoken_negative ? ReadRaw(argv[2]) : noise;
         Check(!Decode(decoder, negative), "unrelated spoken words do not cast Flipendo");
         Check(decoder.Stats().steps > 0, "real acoustic processing advances numeric decode-step counter");
-        if (argc >= 4) {
+        std::vector<std::int16_t> random_noise(6 * 16000);
+        random = 0x78192413;
+        for (auto& sample : random_noise) { random = random * 1664525U + 1013904223U; sample = static_cast<std::int16_t>(static_cast<int>(random >> 20) - 2048); }
+        CheckAllSpells(decoder, negative, random_noise, noise);
+        for (int index = 5; index < argc; ++index) CheckSpellFixture(decoder, argv[index]);
+        if (argc >= 4 && argv[3][0] != '\0') {
             const auto positive = ReadRaw(argv[3]);
             for (unsigned cycle = 0; cycle < 24; ++cycle) {
                 Check(Decode(decoder, positive), "repeated positive Flipendo test clip recognized");
@@ -154,7 +193,8 @@ int main(int argc, char** argv) {
         const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
         std::cout << "voice acoustic tests: PASS (" << checks << " checks, host elapsed " << seconds << " s)\n";
         if (!spoken_negative) std::cout << "Unrelated spoken-word qualification was not supplied.\n";
-        if (argc < 4) std::cout << "Positive Flipendo/Quest microphone acceptance remains untested.\n";
+        if (argc < 4 || argv[3][0] == '\0') std::cout << "Positive Flipendo/Quest microphone acceptance remains untested.\n";
+        if (argc < 6) std::cout << "No per-spell positive fixtures (SPELL=PCM16K) were supplied.\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "voice acoustic tests: FAIL: " << error.what() << '\n'; return 1;

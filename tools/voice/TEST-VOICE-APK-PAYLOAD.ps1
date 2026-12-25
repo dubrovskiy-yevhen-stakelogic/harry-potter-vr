@@ -6,6 +6,8 @@ $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $manifestPath = Join-Path $PSScriptRoot 'VOICE-ASSETS.psd1'
 $manifest = Import-PowerShellDataFile -LiteralPath $manifestPath
 $assets = Join-Path $repo 'local/neural-voice-dependencies/assets/hpvr-voice'
+# Windows PowerShell 5.1 does not load ZipArchive with FileSystem alone.
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $parseErrors = $null
 $tokens = $null

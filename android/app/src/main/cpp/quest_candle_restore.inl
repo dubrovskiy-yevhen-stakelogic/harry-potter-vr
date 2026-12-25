@@ -2,6 +2,7 @@
 // after PreparedGeometry and call once before transferring its vectors.
 struct CandleRestoreStats {
     std::size_t fixtures=0,removed_faces=0,wick_anchors=0,collision_faces=0;
+    std::vector<std::array<float,3>> wicks;  // emitters that replace the flame faces of a PlainCandle
 };
 
 CandleRestoreStats RestorePreparedCandleFixtures(PreparedGeometry& geometry){
@@ -34,7 +35,7 @@ CandleRestoreStats RestorePreparedCandleFixtures(PreparedGeometry& geometry){
             for(unsigned axis=0;axis<3;++axis){const float d=flame.position[axis]-patch.old_tip[axis];squared+=d*d;}
             if(squared>.000025F)continue;
             flame.position=patch.wick;flame.position[1]+=fixtures::kCandleSupportBias;
-            ++stats.wick_anchors;
+            ++stats.wick_anchors;stats.wicks.push_back(flame.position);
         }
         const auto repair_collision=[&](std::vector<CollisionTriangle>& triangles){
             std::erase_if(triangles,[&](CollisionTriangle& triangle){

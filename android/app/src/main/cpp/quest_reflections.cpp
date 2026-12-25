@@ -40,7 +40,7 @@ bool ReflectionHistory::Create(VkPhysicalDevice physical,VkDevice device,VkQueue
             VkMemoryAllocateInfo a{};a.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;a.allocationSize=req.size;a.memoryTypeIndex=type;
             if(vkAllocateMemory(device,&a,nullptr,&memories_[i])!=VK_SUCCESS||vkBindImageMemory(device,images_[i],memories_[i],0)!=VK_SUCCESS)return false;
             VkImageViewCreateInfo v{};v.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;v.image=images_[i];v.viewType=VK_IMAGE_VIEW_TYPE_2D;
-            v.format=info.format;v.subresourceRange={i?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+            v.format=info.format;v.subresourceRange={VkImageAspectFlags(i?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT),0,1,0,1};
             if(vkCreateImageView(device,&v,nullptr,&views_[i])!=VK_SUCCESS)return false;
         }
         VkSamplerCreateInfo sampler{};sampler.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -116,12 +116,12 @@ void ReflectionHistory::Capture(VkCommandBuffer command,VkImage color,VkImage de
         vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,2,barriers.data());
         const auto divisor=i?depth_divisor_:divisor_;
         if(divisor==2){
-            VkImageBlit blit{};blit.srcSubresource={aspect,0,0,1};blit.dstSubresource={aspect,0,0,1};
+            VkImageBlit blit{};blit.srcSubresource={VkImageAspectFlags(aspect),0,0,1};blit.dstSubresource={VkImageAspectFlags(aspect),0,0,1};
             blit.srcOffsets[1]={int(width),int(height),1};
             blit.dstOffsets[1]={int(ReflectionExtent(width,divisor)),int(ReflectionExtent(height,divisor)),1};
             vkCmdBlitImage(command,sources[i],VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,images_[i],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_NEAREST);
         }else{
-            VkImageCopy copy{};copy.srcSubresource={aspect,0,0,1};copy.dstSubresource={aspect,0,0,1};copy.extent={width,height,1};
+            VkImageCopy copy{};copy.srcSubresource={VkImageAspectFlags(aspect),0,0,1};copy.dstSubresource={VkImageAspectFlags(aspect),0,0,1};copy.extent={width,height,1};
             vkCmdCopyImage(command,sources[i],VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,images_[i],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
         }
         barriers={Barrier(sources[i],aspect,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,layout,VK_ACCESS_TRANSFER_READ_BIT,access),

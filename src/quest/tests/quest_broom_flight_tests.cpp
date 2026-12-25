@@ -15,6 +15,44 @@ void Check(bool condition, const char* message) {
 
 bool Near(float a, float b, float tolerance = .0001F) { return std::abs(a - b) <= tolerance; }
 
+// A broom flown at half planes with the bridge's step order; returns the travelled path length.
+struct Wall { Point normal; float d; };  // free side: p.n > d
+float FlyAt(std::array<Wall, 2> walls, float yaw, float seconds, float strafe, Point* end) {
+    const FlightConfig config{6, 6, 18, 24, .05F};
+    const FlightInput input{1, strafe, 0, {std::sin(yaw), 0, -std::cos(yaw)}};
+    FlightMotion motion; WallSteer steer; Point p{}; float path = 0;
+    for (float t = 0; t < seconds; t += 1 / 72.F) {
+        steer.hold = std::max(0.0F, steer.hold - 1 / 72.F);
+        auto step = AdvanceFlight(motion, input, config, 1 / 72.F);
+        for (int tries = 0; tries < 2; ++tries) {
+            const Wall* hit = nullptr;
+            for (const auto& w : walls)
+                if ((p[0] + step[0]) * w.normal[0] + (p[2] + step[2]) * w.normal[2] < w.d) hit = &w;
+            if (!hit) break;
+            motion.velocity = SteerAlongWall(motion.velocity, hit->normal, steer, strafe != 0, 6, 6, 1 / 72.F);
+            for (unsigned a = 0; a < 3; ++a) step[a] = tries ? 0 : motion.velocity[a] / 72.F;
+        }
+        for (unsigned a = 0; a < 3; ++a) p[a] += step[a];
+        path += std::hypot(step[0], step[2]);
+    }
+    *end = p;
+    std::cout << "WALL_STEER yaw=" << yaw << " path=" << path << " end=" << p[0] << "," << p[2] << "\n";
+    return path;
+}
+void TestWallSteer() {
+    const float s = std::sqrt(.5F); const Wall none{{0, 0, 1}, -1e6F}; Point end;
+    const Wall ahead{{0, 0, 1}, -3}, diagonal{{s, 0, s}, -3}, left{{1, 0, 0}, -4};
+    Check(FlyAt({ahead, none}, 0, 6, 0, &end) > 18 && end[2] >= -3.001F && std::abs(end[0]) > 12, "head-on: flies on along the wall");
+    Check(FlyAt({diagonal, none}, 0, 6, 0, &end) > 18 && end[0] > 10, "a diagonal wall is followed, not a stop");
+    // Turning left at the front wall leads into the left corner: the sense is kept and leads out again.
+    Check(FlyAt({ahead, left}, -.2F, 8, 0, &end) > 9 && end[2] > 0, "a corner does not hold the broom");
+    WallSteer steer;
+    const auto up = SteerAlongWall({0, -2, -3}, {0, 1, 0}, steer, false, 6, 6, .02F);
+    Check(up[1] == 0 && Near(up[2], -3) && steer.hold == 0, "a floor turns nothing");
+    const auto held = SteerAlongWall({0, 0, -3}, {0, 0, 1}, steer, true, 6, 6, .02F);
+    Check(Near(held[0], 0) && Near(held[2], 0) && steer.hold == 0, "a steering player keeps control");
+}
+
 void TestFlight() {
     FlightConfig config{4, 2, 8, 16, .05F};
     FlightInput input{1, 0, 0, {0, 0, -1}};
@@ -208,6 +246,7 @@ void TestVrHoopAllowance() {
 
 int main() {
     try {
+        TestWallSteer();
         TestFlight();
         TestHoopSweep();
         TestRoute();

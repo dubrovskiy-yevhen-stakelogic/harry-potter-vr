@@ -142,7 +142,17 @@ void SyntheticTests() {
 
     WriteSamples(middle, std::vector<std::int16_t>(960, 0));
     ExpectRejected(ten, fixture.path, "a silent all-zero placeholder is not a valid track");
+    // The runtime asks for the list of undecoded level songs instead.
+    std::vector<std::string> missing;
+    Check(LoadQuestMusicCache(ten, fixture.path, &loaded, &error, &missing) && loaded.size() == 10 &&
+          loaded[5].empty() && loaded[6] == Samples(6) && missing.size() == 1 && error.empty(),
+          "an undecoded level song stays silent and keeps every other index");
+    const auto menu = fixture.path / AudioCacheName(ten[1], true);
+    std::filesystem::remove(menu);
+    Check(!LoadQuestMusicCache(ten, fixture.path, &loaded, &error, &missing) && loaded.empty() && !error.empty(),
+          "the frontend tracks stay required");
     WriteBank(fixture.path, ten);
+    Check(LoadQuestMusicCache(ten, fixture.path, &loaded, &error, &missing) && missing.empty(), "nothing missing");
     Check(LoadQuestMusicCache(ten, fixture.path, &loaded, &error) &&
           loaded.size() == 10 && loaded.back() == Samples(9),
           "a repaired cache must load fully after failed attempts");

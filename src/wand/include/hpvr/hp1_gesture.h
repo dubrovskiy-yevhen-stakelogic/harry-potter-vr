@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hpvr::wand {
@@ -297,6 +298,8 @@ struct Hp1AnimationSequence {
     std::int32_t frame_count{};
     float rate{};
     std::size_t notify_count{};
+    // MeshAnimNotify {Time 0..1, Function} in file order (AttackDamage, SoundBark, ...).
+    std::vector<std::pair<float, std::string>> notifies;
 };
 
 struct Hp1Animation {
@@ -322,6 +325,9 @@ struct Hp1SkeletalPose {
     std::size_t sequence_index{};
     float sample_time_seconds{};
     std::vector<Hp1BspVector> points;
+    // Composed bone origins (same mesh space as points), for
+    // BonePos-style sockets such as Fluffy's Dummy18/09/22 head channels.
+    std::vector<Hp1BspVector> bone_positions;
 };
 
 struct Hp1PlayerStart {
@@ -349,6 +355,12 @@ struct Hp1StationRoute {
     std::uint8_t behavior{};
 };
 
+// baseChar Emotes[] entry (struct Emote: FString EmoteName,
+// then the Start, Loop and Stop animation names). EmoteName is text_value.
+struct Hp1EmoteEntry {
+    std::string start_anim,loop_anim,stop_anim;
+};
+
 struct Hp1ClassDefaultProperty {
     std::string name;
     std::uint8_t kind{};
@@ -363,6 +375,7 @@ struct Hp1ClassDefaultProperty {
     std::vector<std::string> object_path;
     bool object_reference_serialized{};
     std::optional<Hp1StationRoute> station_route;
+    std::optional<Hp1EmoteEntry> emote;
 };
 
 struct Hp1ActorVisual {
@@ -390,6 +403,9 @@ struct Hp1ActorVisual {
     std::uint8_t light_hue{};
     std::uint8_t light_saturation{255};
     std::uint8_t light_radius{};
+    // HP1's Engine.Light extends UE1 with LightRadiusInner: the share of
+    // LightRadius (0..255) that stays at full brightness before the falloff.
+    std::uint8_t light_radius_inner{};
     std::uint8_t light_type{};
     std::uint8_t light_effect{};
     std::uint8_t draw_type{};
@@ -420,6 +436,7 @@ struct Hp1ActorVisual {
     bool light_hue_serialized{};
     bool light_saturation_serialized{};
     bool light_radius_serialized{};
+    bool light_radius_inner_serialized{};
     bool light_type_serialized{};
     bool light_effect_serialized{};
     std::vector<Hp1ClassDefaultProperty> serialized_properties;
@@ -483,6 +500,19 @@ struct Hp1P8Texture {
     std::vector<Hp1TextureMipInfo> mips;
     // RGBA8 pixels for mip zero only. Proprietary pixels stay in caller-owned
     // memory and are never written by this API.
+    std::vector<std::uint8_t> rgba8;
+};
+
+// A Fire.FireTexture baked to a looped flipbook (see src/hp1_fire_texture.h).
+struct Hp1FireTexture {
+    Hp1ProfileStatus status{Hp1ProfileStatus::invalid_profile};
+    std::string error;
+    std::string object_name;
+    std::uint32_t polygon_flags{};
+    std::uint32_t width{}, height{}, frame_count{};
+    float frame_rate{};  // images per second; only load_hp1_fire_wheel sets it
+    std::size_t spark_count{};
+    // frame_count tightly packed RGBA8 images. Caller-owned, never written by this API.
     std::vector<std::uint8_t> rgba8;
 };
 
@@ -656,6 +686,18 @@ struct Hp1BspTriangleMesh {
     const std::filesystem::path& texture_package,
     std::int32_t texture_reference, bool palette_zero_transparent = false);
 
+// Grows a local Fire.FireTexture from its sparks, heat and palette. Deterministic: the
+// same package gives the same pixels. The WetTexture and static decoder above stays unchanged.
+inline constexpr std::uint32_t kHp1FireFrames = 8;
+[[nodiscard]] Hp1FireTexture load_hp1_fire_texture(
+    const std::filesystem::path& texture_package,
+    std::int32_t texture_reference, std::uint32_t frame_count = kHp1FireFrames);
+
+// A FireTexture made of SPARK_Wheel (26) sparks only, grown with the exact retail rule
+// (src/hp1_fire_wheel.h): one image per engine step, a loop without a seam. Fails for any other spark.
+[[nodiscard]] Hp1FireTexture load_hp1_fire_wheel(
+    const std::filesystem::path& texture_package, std::int32_t texture_reference);
+
 // Enumerates direct Engine.Sound exports and validates the embedded RIFF/WAVE
 // boundaries without exporting any user-owned audio to disk.
 [[nodiscard]] Hp1SoundCensus inspect_hp1_sound_assets(
@@ -720,6 +762,16 @@ struct Hp1BspTriangleMesh {
     std::uint8_t key,
     float track_scale) noexcept;
 
+// UE1 AnimChannel (AT_Replace): `root_bone` and every bone below it take
+// their local tracks from this sequence instead of the body's. A bone without a
+// track in the channel's sequence keeps the body's; the last matching channel wins.
+struct Hp1AnimationChannel {
+    std::size_t root_bone{};
+    std::size_t sequence_index{};
+    float elapsed_seconds{};
+    bool looping{true};
+};
+
 // Samples one looping sequence and skins every source point in original mesh
 // coordinates. The function validates skeleton identity, bone-to-track maps,
 // key ranges, and hierarchy ordering before exposing a pose.
@@ -729,7 +781,8 @@ struct Hp1BspTriangleMesh {
     std::size_t sequence_index,
     float elapsed_seconds,
     bool looping = true,
-    bool stabilize_root_height = false);
+    bool stabilize_root_height = false,
+    std::span<const Hp1AnimationChannel> channels = {});
 
 // Decodes the minimal immutable BSP topology arrays and validates every
 // exposed cross-array index. Materials, polygons, light payloads, collision

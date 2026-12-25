@@ -83,9 +83,10 @@ std::array<float, 3> EvaluateAuthoredDarkLightPush(
     return result;
 }
 
-std::uint32_t PackAuthoredLighting(
+namespace {
+std::uint32_t PackLighting(
     const std::array<float, 3>& position,
-    const std::span<const AuthoredLight> lights) {
+    const std::span<const AuthoredLight> lights, const ActorGlow* const glow) {
     std::array<float, 3> result{0.16F, 0.17F, 0.20F};
     std::array<float, 3> strongest_color{1.0F, 1.0F, 1.0F};
     std::array<float, 3> second_color{1.0F, 1.0F, 1.0F};
@@ -93,6 +94,7 @@ std::uint32_t PackAuthoredLighting(
     float second = 0.0F;
     std::array<float, 3> subtractive{};
     for (const auto& light : lights) {
+        if (glow && light.special != glow->special) continue;
         if (!std::isfinite(light.radius) || light.radius <= 0.0F ||
             !std::isfinite(light.intensity) || light.intensity == 0.0F) {
             continue;
@@ -127,6 +129,7 @@ std::uint32_t PackAuthoredLighting(
     for (std::size_t axis = 0; axis < 3; ++axis) {
         result[axis] += strongest_color[axis] * strongest +
                         second_color[axis] * second * 0.24F - subtractive[axis];
+        if (glow) result[axis] = (std::max(result[axis], 0.0F) + glow->ambient) * glow->scale;
     }
     const auto channel = [&result](const std::size_t axis) {
         return static_cast<std::uint32_t>(std::lround(
@@ -134,6 +137,19 @@ std::uint32_t PackAuthoredLighting(
     };
     return channel(0) | (channel(1) << 8U) | (channel(2) << 16U) |
            0xFF000000U;
+}
+}
+
+std::uint32_t PackAuthoredLighting(
+    const std::array<float, 3>& position,
+    const std::span<const AuthoredLight> lights) {
+    return PackLighting(position, lights, nullptr);
+}
+
+std::uint32_t PackActorLighting(
+    const std::array<float, 3>& position,
+    const std::span<const AuthoredLight> lights, const ActorGlow& glow) {
+    return PackLighting(position, lights, &glow);
 }
 
 float PackedLightingLuminance(const std::uint32_t packed_light) noexcept {

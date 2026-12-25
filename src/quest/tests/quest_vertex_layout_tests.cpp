@@ -7,6 +7,7 @@
 struct Clip {unsigned first_vertex=0;float duration=1;unsigned frame_count=1;};
 struct Actor {std::map<std::string,Clip> clips;std::string active_clip="idle";unsigned vertex_count=3;};
 struct Pickup {unsigned first=0,count=3,frames=1;};
+struct SpawnedPickup {int actor_reference=0;unsigned first=0,count=3,frames=1;};
 struct Mirror {std::pair<unsigned,unsigned> water_draw{};};
 void Check(bool value,const char* message){if(!value)throw std::runtime_error(message);}
 int main(){try{
@@ -14,6 +15,23 @@ int main(){try{
     std::vector<Actor> actors{{{{"idle",{12,1,2}}},"idle",3}};
     std::vector<Pickup> pickups{{18,3,2}};
     Check(ValidateAnimatedVertexLayout(actors,pickups,12,24),"original cache layout");
+    pickups.push_back(pickups[0]);
+    Check(ValidateAnimatedVertexLayout(actors,pickups,12,24),"animated pickups may share one range");
+    pickups[1].frames=1;pickups[1].count=6;
+    Check(!ValidateAnimatedVertexLayout(actors,pickups,12,24),"a still pickup owns its range");
+    {   // A repeated SpawnThingy bean draws its own spawner's first bean; nothing else still may share.
+        namespace chest=hpvr::quest::chest;
+        const std::vector<SpawnedPickup> cooked{{chest::SpawnedPickup(3941),18,3},{chest::SpawnedPickup(500),21,3}};
+        const auto with=[&](std::initializer_list<SpawnedPickup> more){auto all=cooked;all.insert(all.end(),more);
+            return ValidateAnimatedVertexLayout(actors,all,12,24);};
+        Check(with({})&&with({{chest::SpawnedPickup(3941,1),18,3}}),"a repeated spawner bean shares its first bean's range");
+        Check(with({{chest::SpawnedPickup(3941,1),18,3},{chest::SpawnedPickup(3941,2),18,3},{chest::SpawnedPickup(500,1),21,3}}),"several repeats");
+        Check(!with({{chest::SpawnedPickup(3941,1),21,3}}),"a repeat cannot draw another spawner's bean");
+        Check(!with({{chest::SpawnedPickup(3941,1),18,6}})&&!with({{chest::SpawnedPickup(3941,1),19,2}}),"a repeat draws the whole range");
+        Check(!with({{chest::SpawnedPickup(600,1),18,3}}),"a repeat without its first bean");
+        Check(!with({{chest::SpawnedPickup(3941),18,3}})&&!with({{77,18,3}}),"other still pickups own their range");
+    }
+    pickups.pop_back();
     actors[0].clips.emplace("knockback",Clip{24,2,3});
     Check(ValidateAnimatedVertexLayout(actors,pickups,12,33),"recovered clips after pickups");
     actors[0].active_clip="knockback";

@@ -17,7 +17,7 @@ struct QuestVoiceDecoder::State {
     const SherpaOnnxOnlineStream* stream = nullptr;
     bool failed = false;
     VoiceSpell spell = VoiceSpell::Flipendo;
-    std::array<std::string,3> keywords;
+    std::array<std::string,kVoiceSpells.size()> keywords;
     VoiceDecoderStats stats{};
     // One fixed 20 ms analysis window makes the boundary independent of AAudio
     // read sizes. This is not a speech gate: every sample still reaches KWS.
@@ -59,8 +59,8 @@ bool QuestVoiceDecoder::Load(const std::filesystem::path& directory, double thre
     std::string line;
     while(std::getline(keyword_file,line)) {
         if(!line.empty()&&line.back()=='\r')line.pop_back();
-        const std::array<const char*,3> labels{"@FLIPENDO","@ALOHOMORA","@WINGARDIUM"};
-        for(unsigned i=0;i<labels.size();++i)if(line.ends_with(labels[i])) {
+        for(unsigned i=0;i<kVoiceSpells.size();++i)
+            if(line.ends_with("@"+std::string(VoiceKeywordLabel(kVoiceSpells[i])))) {
             if(!state_->keywords[i].empty())state_->keywords[i]+='/';
             state_->keywords[i]+=line;
         }
@@ -168,10 +168,10 @@ bool QuestVoiceDecoder::Process(const std::int16_t* samples,
             if (result->keyword != nullptr && result->keyword[0] != '\0') {
                 // Do not retain recognized text or a waveform. Only a fixed
                 // identity, duration and numeric counters cross this boundary.
-                const char* expected = state_->spell == VoiceSpell::Alohomora ? "ALOHOMORA" :
-                    state_->spell == VoiceSpell::Wingardium ? "WINGARDIUM" : "FLIPENDO";
-                if (std::strcmp(result->keyword, expected) == 0 &&
-                    result->count >= (state_->spell==VoiceSpell::Wingardium?6:state_->spell==VoiceSpell::Alohomora?4:2) &&
+                const auto expected = VoiceKeywordLabel(state_->spell);
+                const std::int32_t minimum_tokens = VoiceMinimumKeywordTokens(state_->spell);
+                if (!expected.empty() && std::string_view(result->keyword) == expected &&
+                    result->count >= minimum_tokens &&
                     result->count <= 32 && result->timestamps != nullptr) {
                     ++state_->stats.keyword_hits;
                     bool timing_valid = true;

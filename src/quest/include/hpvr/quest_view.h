@@ -23,6 +23,10 @@ bool BuildLookOrientation(const std::array<float,3>& from,const std::array<float
 bool MapCinematicEye(const ViewPose& local_eye,const ViewPose& local_head,const ViewPose& camera,
                      const ViewPose& reference,ViewPose* out);
 
+// The head's place and heading with a level horizon: a cinematic
+// reference must never bake in the pitch or roll the player had at the cut.
+ViewPose LevelHeadReference(const ViewPose& head);
+
 struct LocomotionInput {
     float move_x = 0.0F;
     float move_y = 0.0F;

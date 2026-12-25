@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 Write-Host 'Harry Potter VR - Quest installer'
 Write-Host 'This repository contains source code, not a prebuilt APK or game data.'
 Write-Host 'Download and extract a player release from the author first.'
-Write-Host 'Release page: https://github.com/dubrovskiy-yevhen-stakelogic/harry-potter-vr-source-kit/releases'
+Write-Host 'Release page: https://github.com/dubrovskiy-yevhen-stakelogic/harry-potter-vr/releases'
 if ([string]::IsNullOrWhiteSpace($ReleaseDirectory)) {
     $ReleaseDirectory=Read-Host 'Extracted player release folder (leave empty to cancel)'
 }

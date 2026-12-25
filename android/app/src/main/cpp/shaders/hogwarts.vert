@@ -22,6 +22,7 @@ layout(location = 4) out vec2 out_lightmap_uv;
 layout(location = 5) flat out uint out_has_lightmap;
 layout(location = 6) out vec3 out_world_position;
 layout(location = 7) flat out float out_actor_opacity;
+layout(location = 8) flat out float out_surface_time;
 
 void main() {
     gl_Position = eye.view_projection * vec4(in_position, 1.0);
@@ -29,8 +30,18 @@ void main() {
         gl_Position=eye.view_projection*vec4(in_position+eye.dark_position_radius[0].xyz,1.0);
         gl_Position.z=gl_Position.w*0.99999;
     }
+    // Collision-only and separately blended faces never reach the rasterizer.
+    if ((in_polygon_flags & 1u) != 0u) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     out_uv = in_uv;
     out_texture_layer = in_texture_layer;
+    // Slot 1 colour is the surface clock when no light uses it: seconds, fire frame.
+    out_surface_time = eye.dark_position_radius[1].w <= 0.0 ? eye.dark_color_strength[1].x : 0.0;
+    if (eye.dark_position_radius[1].w <= 0.0 && (in_polygon_flags & 0x01000000u) != 0u)
+        out_texture_layer += uint(eye.dark_color_strength[1].y);
+    // PF_AutoUPan/VPan: such faces are lightmapped or unlit, packed_light carries their zone speed.
+    if ((in_polygon_flags & 0x600u) != 0u && (in_has_lightmap != 0u || (in_polygon_flags & 0x88000000u) != 0u))
+        out_uv += vec2(float(int(in_packed_light << 16u) >> 16), float(int(in_packed_light) >> 16)) *
+                  (out_surface_time / 2048.0);
     out_polygon_flags = in_polygon_flags;
     out_actor_opacity = eye.dark_position_radius[1].w < 0.0 ? clamp(-eye.dark_position_radius[1].w, 0.0, 1.0) : -1.0;
     out_lightmap_uv = in_lightmap_uv;

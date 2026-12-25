@@ -23,6 +23,7 @@ layout(location = 4) in vec2 in_lightmap_uv;
 layout(location = 5) flat in uint in_has_lightmap;
 layout(location = 6) in vec3 in_world_position;
 layout(location = 7) flat in float in_actor_opacity;
+layout(location = 8) flat in float in_surface_time;
 
 layout(location = 0) out vec4 out_color;
 
@@ -94,21 +95,51 @@ vec3 woodReflection(vec3 base){
     return base;
 }
 
+// PF_Translucent: UE1 blends source + destination*(1-source) and brightens the finished
+// picture afterwards. Here every surface is brightened first, so what it hides comes from the value
+// before that step. It travels in alpha; the blended pipelines never write it to the target.
+float translucentCover(vec3 source) {
+    return (in_polygon_flags & 0x4u) != 0u ? clamp(dot(source, vec3(1.0/3.0)), 0.0, 1.0) : 0.0;
+}
+
 void main() {
     // Collision-only BSP ramps must not cover the authored stair treads.
     if ((in_polygon_flags & 0x00000001u) != 0u) discard;
     bool ui=(in_polygon_flags & 0x40000000u)!=0u;
     vec2 uv=ui?clamp(in_uv,vec2(0.5/256.0),vec2(255.5/256.0)):in_uv;
+    // Fire.WetTexture stand-in: a slow whole-period ripple of about two texels.
+    if ((in_polygon_flags & 0x02000000u)!=0u)
+        uv+=vec2(sin(in_uv.y*25.1327+in_surface_time*2.2089),cos(in_uv.x*25.1327+in_surface_time*1.7671))*.008;
     vec4 color = texture(map_texture, vec3(uv, float(in_texture_layer)));
     if ((in_polygon_flags & 0x08000000u)!=0u) {
-        out_color=vec4(color.rgb,1.0);
+        // Masked sky decals (Lev4_Sneak's moon) keep their cut-out.
+        if ((in_polygon_flags & PF_MASKED) != 0u && color.a < 0.5) discard;
+        // Lit sky rooms (Lev5_Final's rock, Lev4_Sneak's star sheets) keep their light map.
+        if (in_has_lightmap != 0u) {
+            vec4 sky_light = texture(lightmap_texture, in_lightmap_uv);
+            color.rgb = pow(max(color.rgb * sky_light.rgb * (sky_light.a > 0.75 ? 1.75 : 3.5), vec3(0.0)), vec3(0.92));
+        }
+        out_color=vec4(color.rgb,(in_polygon_flags & 0x4u) != 0u ? translucentCover(color.rgb) : 1.0);
         return;
     }
     if ((in_polygon_flags & PF_MASKED) != 0u && color.a < 0.5) {
         discard;
     }
+    // PF_Unlit and light-less BSP faces show the plain texel, like the sky above.
+    // The modulated pipeline computes 2*source*destination: 2.316 makes texel 128 neutral.
+    if ((in_polygon_flags & 0x80000000u) != 0u && in_actor_opacity < 0.0) {
+        bool modulated=(in_polygon_flags & 0x44u) == 0x40u;
+        out_color=vec4(modulated ? min(color.rgb*2.316,vec3(1.0)) : color.rgb*abyssFogVisibility(),translucentCover(color.rgb));
+        return;
+    }
+    // The lightmap alpha says which range the cache was baked
+    // with: 255 is the legacy clamp at 1.0, 128 the 2.0 range that keeps
+    // UE1's highlights instead of flattening them. Alpha is linear even in
+    // an sRGB format, and every tile of one cache carries the same value,
+    // so bilinear filtering never mixes the two.
+    vec4 lightmap_sample = texture(lightmap_texture, in_lightmap_uv);
     vec3 lighting = in_has_lightmap != 0u
-        ? texture(lightmap_texture, in_lightmap_uv).rgb
+        ? lightmap_sample.rgb * (lightmap_sample.a > 0.75 ? 1.0 : 2.0)
         : in_light;
     if ((in_polygon_flags & 0x40000000u)!=0u) {
         out_color=vec4(color.rgb*in_light,1.0);
@@ -120,7 +151,14 @@ void main() {
     // the Great Hall histogram is substantially darker than the PC capture.
     // Keep saturation untouched: Quest is already more saturated than PC.
     vec3 linear_color = max(color.rgb * lighting, vec3(0.0));
-    const float ue1_exposure = 1.35;
+    // 1.35 -> 1.75. Measured against the retail capture of
+    // Lev2_HogFront: our lit stone and foliage came out 13-33% darker than
+    // the original, while the sky - which returns above, before this
+    // exposure - matched it exactly, so the whole deficit is in the lit
+    // path. The authored light data was ruled out first: reading HP1's
+    // LightRadiusInner and dropping incidence on every LE_NonIncidence
+    // light (not only the dark ones) moved the picture by under 1%.
+    const float ue1_exposure = 1.75;
     const float ue1_display_gamma = 0.92;
     linear_color = pow(linear_color * ue1_exposure,
                        vec3(ue1_display_gamma));
@@ -130,7 +168,8 @@ void main() {
         out_color=vec4(mix(linear_color,vec3(0.55,0.75,1.0),0.45),0.48);
     } else {
         bool wood=(in_polygon_flags & 0x10000000u)!=0u;
-        out_color=vec4(wood?woodReflection(linear_color):linear_color,wood?.25:0.0);
+        out_color=vec4(wood?woodReflection(linear_color):linear_color,
+                       wood?.25:translucentCover(color.rgb*lighting));
     }
     out_color.rgb *= fog_visibility;
 }

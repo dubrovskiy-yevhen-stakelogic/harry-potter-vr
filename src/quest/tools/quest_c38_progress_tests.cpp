@@ -63,13 +63,13 @@ void OwnedAssets(const std::filesystem::path& root){
     Check(intro.map_id==0&&challenge.map_id==1,"owned asset map association");
     Check(challenge.level_objective=="Collect the challenge stars.","owned localized challenge objective");
     Check(challenge.music.size()>intro.music.size(),"authored challenge music loaded");
-    Check(challenge.level_music_index==3,"entry music inherits Hogwarts until authored trigger");
+    Check(challenge.level_music_index==~0U,"no LevelInfo.Song: silent until the authored trigger");
     for(std::size_t i=0;i<intro.music.size();++i)
         Check(intro.music[i].object_name==challenge.music[i].object_name,"legacy music indices stable");
     Check(challenge.gameplay_audio.size()>intro.gameplay_audio.size(),"challenge voices added");
     check_audio_prefix(challenge);
     const auto cue=std::ranges::find_if(challenge.music_cues,[](const auto& c){return c.tag=="MU1";});
-    Check(cue!=challenge.music_cues.end()&&cue->music_index>=4,"entry music cue linked");
+    Check(cue!=challenge.music_cues.end()&&cue->music_index>=0,"entry music cue linked");
     Check(challenge.music.at(static_cast<std::size_t>(cue->music_index)).object_name=="Arg_SecretCauldron_loop",
         "entry trigger uses owned Secret Cauldron music");
     Check(std::ranges::any_of(challenge.gameplay_audio,[](const auto& s){return s.object_name=="QUIRRELL_015";}),
@@ -137,7 +137,7 @@ int main(int argc,char** argv){
         }
         save.quest_stage=65;Check(!WriteProgress(journal,1,&save),"challenge stage overflow rejected");
         save.map_id=0;save.quest_stage=24;Check(!WriteProgress(journal,1,&save),"tutorial bounds preserved");
-        save.map_id=5;save.quest_stage=0;Check(!WriteProgress(journal,1,&save),"unknown map rejected");
+        save.map_id=30;save.quest_stage=0;Check(!WriteProgress(journal,1,&save),"unknown map rejected");
         save.map_id=1;save.banked_beans=1000001;Check(!WriteProgress(journal,1,&save),"bean counter bound");
         save.banked_beans=2;save.challenge_stars=1025;Check(!WriteProgress(journal,1,&save),"star counter bound");
         save.challenge_stars=3;save.activated_events={1,1};Check(!WriteProgress(journal,1,&save),"duplicate event rejected");
@@ -184,7 +184,7 @@ int main(int argc,char** argv){
         Bank(malformed,Body(8)+"1 0 0 0 \"\" \"\"\n");
         Check(ReadProgress(malformed,0,&read)&&read.map_id==1,"known-good synthetic v8 fixture");
         expect_bad(Body(10)+"0 0 0 0 \"\" \"\"\n","future format rejected");
-        expect_bad(Body(8)+"5 0 0 0 \"\" \"\"\n","corrupt map rejected despite valid checksum");
+        expect_bad(Body(8)+"30 0 0 0 \"\" \"\"\n","corrupt map rejected despite valid checksum");
         expect_bad(Body(8)+"1 0 0 1025 \"\" \"\"\n","oversized event allocation rejected");
         expect_bad(Body(8)+"1 0 0 -1 \"\" \"\"\n","negative event count rejected");
         expect_bad(Body(8)+"1 0 0 2 11 11 \"\" \"\"\n","duplicate serialized events rejected");

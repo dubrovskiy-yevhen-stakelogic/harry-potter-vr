@@ -1,7 +1,8 @@
 // Include after quest_broom_scene.inl. The owned mesh supplies emission points,
-// not visible triangles; a single additive batch draws the next three hoops.
+// not visible triangles; a single additive batch draws the next three hoops
+// and the ones going out.
 constexpr std::size_t kBroomHoopParticlesPerRing = 96;
-constexpr std::size_t kBroomHoopVertexCapacity = 3 * kBroomHoopParticlesPerRing * 6;
+constexpr std::size_t kBroomHoopVertexCapacity = 5 * kBroomHoopParticlesPerRing * 6;
 
 struct BroomRingStyle {
     std::array<float, 2> lifetime{}, width{}, length{}, speed{}, end_scale{};
@@ -15,6 +16,8 @@ struct BroomVisuals {
     std::uint32_t texture_layer = 0;
     std::array<BroomRingStyle, 5> styles;
     std::vector<std::array<float, 3>> standby_points, target_points;
+    std::vector<std::array<float, 3>> gone_points; // widest frame of BroomHoop "Die" (HoopDisappearing)
+    float trail_play_scale = 1; // HProps.BroomHoop default PlayScale (BroomHoopTrail spawns plain BroomHoops)
 };
 
 namespace broom_visual_detail {
@@ -113,18 +116,21 @@ bool LoadBroomVisuals(const std::filesystem::path& root, std::uint32_t layer_wid
         const auto* mesh = broom::lesson_detail::Property(defaults, "Mesh");
         if (!mesh || !mesh->object_reference_serialized || mesh->object_reference <= 0)
             throw std::runtime_error("Broom emission mesh unavailable");
+        next.trail_play_scale = broom::lesson_detail::Number(defaults, "PlayScale", 1);
+        if (!std::isfinite(next.trail_play_scale) || next.trail_play_scale <= 0) next.trail_play_scale = 1;
         const auto skin = wand::load_hp1_skeletal_skin(props_package, mesh->object_reference);
         if (skin.status != wand::Hp1ProfileStatus::ok || skin.points.empty() || skin.points.size() > 4096)
             throw std::runtime_error("Invalid broom emission mesh");
         const auto animation = wand::load_hp1_animation(props_package, skin.census.animation_reference);
         if (animation.status != wand::Hp1ProfileStatus::ok) throw std::runtime_error(animation.error);
-        const auto sample = [&](std::string_view name, auto& points) {
+        const auto sample = [&](std::string_view name, auto& points, float at = 0) {
             const auto sequence = std::ranges::find_if(animation.sequences, [&](const auto& candidate) {
                 return broom::lesson_detail::Fold(candidate.name) == name;
             });
             if (sequence == animation.sequences.end()) throw std::runtime_error("Missing broom emission pose");
             const auto pose = wand::sample_hp1_skeletal_animation(skin, animation,
-                static_cast<std::size_t>(sequence - animation.sequences.begin()), 0);
+                static_cast<std::size_t>(sequence - animation.sequences.begin()),
+                at * animation.moves[static_cast<std::size_t>(sequence - animation.sequences.begin())].track_time);
             if (pose.status != wand::Hp1ProfileStatus::ok || pose.points.size() != skin.points.size())
                 throw std::runtime_error("Invalid broom emission pose");
             for (const auto& point : pose.points) {
@@ -136,6 +142,7 @@ bool LoadBroomVisuals(const std::filesystem::path& root, std::uint32_t layer_wid
         };
         sample("hold1", next.standby_points);
         sample("hold3", next.target_points);
+        sample("die", next.gone_points, .5F);
         next.texture_layer = texture_layers;
         texture_rgba8.insert(texture_rgba8.end(), pixels.begin(), pixels.end());
         ++texture_layers;
@@ -149,12 +156,20 @@ bool LoadBroomVisuals(const std::filesystem::path& root, std::uint32_t layer_wid
     }
 }
 
+// One BroomHoop's Ring particles (target or standby pose); `alpha_scale` 1 for
+// the lesson hoops. shared by the Lev_Tut2 lesson and the Quidditch trail.
+void AppendBroomRingParticles(const BroomRingStyle& style, const BroomVisuals& visuals, bool target,
+    const std::array<float, 3>& hoop_normal, const std::array<float, 3>& center, float scale, std::uint32_t hoop_id,
+    float elapsed, const std::array<float, 3>& camera_right, const std::array<float, 3>& camera_up, float alpha_scale,
+    ParticleGpuVertex* output, std::size_t& count, std::size_t capacity, float gone = 0);
+
 // Shared head axes keep mapped vertices identical for both eye submissions.
 // The caller owns a host-visible buffer with kBroomHoopVertexCapacity entries.
 std::size_t BuildBroomHoopVertices(const BroomRuntime& state, const BroomVisuals& visuals,
     float elapsed, const std::array<float, 16>& shared_view_transform,
     ParticleGpuVertex* output, std::size_t capacity) {
-    if (!state.active || !visuals.valid || !output || capacity < 6 || !std::isfinite(elapsed) ||
+    // GameIntro.BeginState runs StartStage: the first three hoops of path 1 show during the introduction.
+    if ((!state.active && state.phase != 0 && state.vanishing.empty()) || !visuals.valid || !output || capacity < 6 || !std::isfinite(elapsed) ||
         elapsed < 0 || state.path >= 2 || state.stage >= 5 ||
         visuals.standby_points.empty() || visuals.target_points.empty()) return 0;
     if (!std::all_of(shared_view_transform.begin(), shared_view_transform.end(),
@@ -167,22 +182,63 @@ std::size_t BuildBroomHoopVertices(const BroomRuntime& state, const BroomVisuals
     const auto& route = state.routes[state.path][state.stage];
     std::size_t count = 0;
     capacity = std::min(capacity, kBroomHoopVertexCapacity);
-    for (std::size_t i = state.route.next_index; i < route.size() && i - state.route.next_index < 3; ++i) {
-        const auto& hoop = route[i];
+    const auto ring = [&](const broom::Hoop& hoop, bool target, float alpha, float gone) {
         const auto metadata = state.hoop_indices.find(hoop.id);
-        if (metadata == state.hoop_indices.end() || metadata->second >= state.lesson.hoops.size()) continue;
+        if (metadata == state.hoop_indices.end() || metadata->second >= state.lesson.hoops.size()) return;
         const auto& authored = state.lesson.hoops[metadata->second];
-        if (authored.stage < 1 || authored.stage > 5) continue;
-        const auto& style = visuals.styles[authored.stage - 1];
-        const bool target = i == state.route.next_index;
+        if (authored.stage < 1 || authored.stage > 5) return;
+        AppendBroomRingParticles(visuals.styles[authored.stage - 1], visuals, target, hoop.normal, hoop.center,
+            authored.play_scale * kMetersPerUnrealUnit, static_cast<std::uint32_t>(hoop.id), elapsed, camera_right, camera_up, alpha,
+            output, count, capacity, gone);
+    };
+    const std::size_t next = state.active ? state.route.next_index : 0;
+    if (state.active || state.phase == 0)
+        for (std::size_t i = next; i < route.size() && i - next < 3; ++i) ring(route[i], i == next, 1.0F, 0);
+    for (const auto& [id, age] : state.vanishing)  // HoopDisappearing: ScaleGlow to 0 in 0.7 s
+        for (const auto& stage : state.routes[state.path])
+            for (const auto& hoop : stage) if (hoop.id == id) ring(hoop, true, std::max(0.0F, 1 - age / kBroomHoopGoneSeconds), age);
+    return count;
+}
+
+#if HPVR_ENABLE_QUIDDITCH_RUNTIME
+// Snitch BroomHoopTrail (Hub2) on the Quidditch rows. The trail's
+// BroomHoops use the same HProps mesh and HPParticle Ring1..Ring5 particles
+// as the Lev_Tut2 lesson hoops: HoopNextToHit in the target pose with the
+// pulse, HoopDisappearing in the standby pose fading out.
+std::size_t BuildQuidditchHoopVertices(const std::vector<quidditch::HoopTrailDraw>& hoops, const BroomVisuals& visuals,
+    float elapsed, const std::array<float, 16>& shared_view_transform, ParticleGpuVertex* output, std::size_t capacity) {
+    if (!visuals.valid || !output || capacity < 6 || !std::isfinite(elapsed) || elapsed < 0 ||
+        visuals.standby_points.empty() || visuals.target_points.empty()) return 0;
+    if (!std::all_of(shared_view_transform.begin(), shared_view_transform.end(),
+        [](float value) { return std::isfinite(value); })) return 0;
+    const std::array<float, 3> camera_right{
+        shared_view_transform[0], shared_view_transform[1], shared_view_transform[2]};
+    const std::array<float, 3> camera_up{
+        shared_view_transform[4], shared_view_transform[5], shared_view_transform[6]};
+    std::size_t count = 0;
+    capacity = std::min(capacity, kBroomHoopVertexCapacity);
+    for (const auto& hoop : hoops) {
+        if (hoop.stage < 1 || hoop.stage > 5 || !(hoop.alpha > 0)) continue;
+        AppendBroomRingParticles(visuals.styles[static_cast<std::size_t>(hoop.stage - 1)], visuals, hoop.target, hoop.normal_m,
+            hoop.center_m, visuals.trail_play_scale * kMetersPerUnrealUnit, 0x51u ^ (hoop.id * 2654435761U), elapsed,
+            camera_right, camera_up, std::min(1.0F, hoop.alpha), output, count, capacity);
+    }
+    return count;
+}
+#endif
+
+void AppendBroomRingParticles(const BroomRingStyle& style, const BroomVisuals& visuals, bool target,
+    const std::array<float, 3>& hoop_normal, const std::array<float, 3>& center, float scale, std::uint32_t hoop_id,
+    float elapsed, const std::array<float, 3>& camera_right, const std::array<float, 3>& camera_up, float alpha_scale,
+    ParticleGpuVertex* output, std::size_t& count, std::size_t capacity, float gone) {
+    using namespace broom_visual_detail;
+    {
         const auto& points = target ? visuals.target_points : visuals.standby_points;
         std::array<float, 3> right{}, up{}, normal{};
-        if (!NormalizeVector(hoop.normal, &normal)) continue;
+        if (!NormalizeVector(hoop_normal, &normal)) return;
         if (!NormalizeVector(CrossVector({0, 1, 0}, normal), &right)) right = {1, 0, 0};
         up = CrossVector(normal, right);
-        const auto center = hoop.center;
-        const float scale = authored.play_scale * kMetersPerUnrealUnit;
-        if (!std::isfinite(scale) || scale <= 0) continue;
+        if (!std::isfinite(scale) || scale <= 0) return;
         const float nominal_life = style.lifetime[0] + style.lifetime[1] * .5F;
         const auto slots = static_cast<unsigned>(std::clamp(std::ceil(
             (target ? style.rate : std::min(style.rate, 50.0F)) * nominal_life), 1.0F,
@@ -190,12 +246,16 @@ std::size_t BuildBroomHoopVertices(const BroomRuntime& state, const BroomVisuals
         const float pulse_time = std::fmod(elapsed, .39F);
         const float glow = target ? (pulse_time < .14F ? .2F + 20 * pulse_time : 5.2F - 20 * (pulse_time - .14F)) : 1.0F;
         for (unsigned slot = 0; slot < slots && count + 6 <= capacity; ++slot) {
-            const auto seed = Hash(static_cast<std::uint32_t>(hoop.id) ^ (slot * 65537U));
+            const auto seed = Hash(hoop_id ^ (slot * 65537U));
             const float life = std::clamp(style.lifetime[0] + style.lifetime[1] * Unit(seed + 1), .05F, 10.0F);
             const float time = std::min(elapsed, 1000000.0F) + Unit(seed + 2) * life;
             const float cycle = std::floor(time / life), age = time - cycle * life, t = age / life;
             const auto birth = Hash(seed ^ static_cast<std::uint32_t>(cycle));
-            const auto& point = points[Hash(birth + 3) % points.size()];
+            auto point = points[Hash(birth + 3) % points.size()];
+            if (gone > 0 && visuals.gone_points.size() == points.size()) {  // HoopDisappearing: "Die" grows the ring
+                const auto& wide = visuals.gone_points[Hash(birth + 3) % points.size()];
+                for (unsigned axis = 0; axis < 3; ++axis) point[axis] += (wide[axis] - point[axis]) * std::min(gone / .4F, 1.0F);
+            }
             // Skin points are in original mesh coordinates, with X along the hoop normal.
             auto position = AddVector(center, AddVector(ScaleVector(normal, -point[0] * scale),
                 AddVector(ScaleVector(right, point[1] * scale), ScaleVector(up, point[2] * scale))));
@@ -205,7 +265,7 @@ std::size_t BuildBroomHoopVertices(const BroomRuntime& state, const BroomVisuals
             const float shrink = (1 - t) + end_scale * t;
             const float width = (style.width[0] + style.width[1] * Unit(birth + 6)) * scale * shrink;
             const float height = (style.length[0] + style.length[1] * Unit(birth + 7)) * scale * shrink;
-            const float alpha = std::min(1.0F, t * 12.5F) * (1 - t) * glow;
+            const float alpha = std::min(1.0F, t * 12.5F) * (1 - t) * glow * alpha_scale;
             if (width <= 0 || height <= 0 || !std::isfinite(width) || !std::isfinite(height)) continue;
             for (const auto uv : std::array<std::array<float, 2>, 6>{{{0,0},{0,1},{1,1},{0,0},{1,1},{1,0}}}) {
                 auto& vertex = output[count++];
@@ -220,5 +280,4 @@ std::size_t BuildBroomHoopVertices(const BroomRuntime& state, const BroomVisuals
             }
         }
     }
-    return count;
 }

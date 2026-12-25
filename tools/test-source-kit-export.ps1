@@ -31,7 +31,7 @@ $required = @(
     '.gitattributes', '.gitignore', 'CMakeLists.txt', 'README.md',
     'INSTALL.bat', 'docs/BUILDING.md', 'tools/workspace/INSTALL-PLAYER.ps1',
     'tools/workspace/BUILD-QUEST-DEBUG.ps1', 'tools/workspace/PACKAGE-QUEST-DEBUG.ps1',
-    'tools/workspace/BUILD-QUEST-RELEASE.ps1', 'tools/workspace/PACKAGE-QUEST-PLAYER.ps1',
+    'tools/workspace/BUILD-QUEST-RELEASE.ps1', 'tools/workspace/BUILD-PCVR.ps1', 'tools/workspace/PACKAGE-PLAYER.ps1',
     'tools/workspace/VERIFY-QUEST-APK.ps1', 'tools/workspace/IMPORT-QUEST-DATA.ps1', 'tools/workspace/PREPARE-QUEST-AUDIO.ps1',
     'tools/workspace/PREPARE-QUEST-FRONTEND.ps1', 'tools/workspace/RUN-LATEST-VR.cmd', 'android/build.gradle',
     'tools/workspace/PREPARE-QUEST-CHALLENGE.ps1', 'tools/workspace/PREPARE-QUEST-BROOM.ps1',
@@ -42,8 +42,12 @@ $required = @(
     'tools/release/INSTALL-HPVR.ps1', 'tools/release/INSTALL-HPVR.cmd',
     'tools/release/PLAYER-INSTALL.md', 'tools/release/TEST-PLAYER-INSTALL.ps1',
     'tools/release/TEST-ADB-BOOTSTRAP.ps1', 'tools/release/TEST-FFMPEG-BOOTSTRAP.ps1',
+    'tools/release/pcvr/README.md', 'tools/release/pcvr/INSTALL-PCVR.bat', 'tools/release/pcvr/PLAY-PCVR.bat',
+    'tools/release/pcvr/PLAY-PCVR-STEAMVR.bat', 'tools/release/pcvr/PLAY-PCVR-META.bat', 'tools/release/pcvr/PLAY-PCVR-VD.bat',
+    'pcvr/CMakeLists.txt', 'pcvr/cmake/check_pcvr_sources.cmake', 'pcvr/src/pcvr_main.cpp', 'pcvr/src/hpvr_pcvr.rc',
+    'pcvr/src/hpvr_pcvr.manifest', 'pcvr/compat/android/log.h', 'pcvr/compat/aaudio/AAudio.h',
     'cmake/HPVRVoice.cmake', 'tools/voice/CMakeLists.txt',
-    'tools/voice/FETCH-VOICE-DEPENDENCIES.ps1', 'tools/voice/BUILD-VOICE-CHECKS.ps1',
+    'tools/voice/FETCH-VOICE-DEPENDENCIES.ps1', 'tools/voice/BUILD-VOICE-CHECKS.ps1', 'tools/voice/CHECK-VOICE-CLIPS.ps1',
     'tools/voice/TEST-VOICE-APK-PAYLOAD.ps1', 'tools/voice/VOICE-ASSETS.psd1',
     'tools/voice/VOICE-APK-PAYLOAD.ps1',
     'tools/voice/BUILD-NEURAL-VOICE-RUNTIME.ps1', 'tools/voice/NEURAL-RUNTIME-NOTICES.psd1',
@@ -56,7 +60,8 @@ $required = @(
     'android/app/src/main/cpp/quest_challenge_runtime.inl',
     'tools/xr-runtime-probe/src/main.rs',
     'docs/architecture.md', 'docs/wand-gesture-contract.md',
-    'docs/RELEASE-BUILD.md', 'docs/THIRD-PARTY-NOTICES.md', 'docs/VOICE-HOTFIX-0.1.2.1.md',
+    'docs/RELEASE-BUILD.md', 'docs/PCVR-BUILD.md', 'docs/THIRD-PARTY-NOTICES.md', 'docs/VOICE-HOTFIX-0.1.2.1.md',
+    'docs/VOICE-FIVE-SPELLS.md',
     'docs/CLASSIC-CASTING-AND-CHALLENGE.md', 'docs/FLIPENDO-CHALLENGE.md', 'docs/LOADING-AND-PICKUPS.md'
 )
 foreach ($relative in $required) { Write-Fixture $relative }
@@ -77,7 +82,13 @@ Write-Fixture 'local/voice-dependencies/assets/hpvr-voice/en-us/never-export-mod
 Write-Fixture 'local/neural-voice-dependencies/assets/hpvr-voice/never-export-model.onnx'
 Write-Fixture 'tools/voice/never-export-model.bin'
 Write-Fixture 'tools/voice/assets/never-export-model.md'
-$excludedDocs = @('AGENTS.md', 'docs/unknown-note.md', 'docs/runtime-evidence-fixture.md')
+Write-Fixture 'pcvr/build/never-export.cpp'
+Write-Fixture 'pcvr/src/never-export.dll'
+Write-Fixture 'tools/release/pcvr/never-export.md'
+Write-Fixture 'tools/deskbench/never-export.ps1'
+Write-Fixture 'tools/deskbench/runtime/never-export.cpp'
+Write-Fixture 'tools/workspace/never-export.ps1'
+$excludedDocs = @('AGENTS.md', 'notes-map1.md', 'docs/notes/note.md', 'docs/unknown-note.md', 'docs/runtime-evidence-fixture.md')
 foreach ($relative in $excludedDocs) { Write-Fixture $relative }
 
 $destination = Join-Path $runRoot 'kit'
@@ -96,6 +107,11 @@ foreach ($relative in @('cmake/HPVRVoice.cmake', 'tools/voice/FETCH-VOICE-DEPEND
         'tools/voice/BUILD-NEURAL-VOICE-RUNTIME.ps1', 'tools/voice/NEURAL-RUNTIME-NOTICES.psd1',
         'tools/voice/TEST-NEURAL-VOICE-RUNTIME.ps1')) {
     Expect (Test-Path -LiteralPath (Join-Path $destination $relative)) "Voice build source missing: $relative"
+}
+foreach ($relative in @('pcvr/CMakeLists.txt', 'pcvr/cmake/check_pcvr_sources.cmake', 'pcvr/src/pcvr_main.cpp', 'pcvr/src/hpvr_pcvr.rc',
+        'pcvr/src/hpvr_pcvr.manifest', 'pcvr/compat/android/log.h', 'tools/workspace/BUILD-PCVR.ps1', 'tools/workspace/PACKAGE-PLAYER.ps1',
+        'tools/release/pcvr/PLAY-PCVR.bat', 'docs/PCVR-BUILD.md')) {
+    Expect (Test-Path -LiteralPath (Join-Path $destination $relative)) "PC VR build source missing: $relative"
 }
 foreach ($relative in $excludedDocs) {
     Expect (-not (Test-Path -LiteralPath (Join-Path $destination $relative))) "Non-public documentation exported: $relative"

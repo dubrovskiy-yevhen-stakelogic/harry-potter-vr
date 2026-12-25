@@ -184,7 +184,18 @@ void Synthetic() {
         Check(restored.star_count() == static_cast<unsigned>(count), "star count survives");
         Check(restored.Touch(10), "stars finish contact");
         const auto effects = restored.DrainEffects();
-        Check(effects.size() == 1 && Has(effects, MapEventKind::cutscene_start, count >= 8 ? 13 : count >= 6 ? 12 : 11), "authored star award branch");
+        // StarsTrigger also emits its house-point award.
+        Check(effects.size() == 2 && Has(effects, MapEventKind::stars_award, 10) &&
+              Has(effects, MapEventKind::cutscene_start, count >= 8 ? 13 : count >= 6 ? 12 : 11), "authored star award branch");
+        Check(StarsTriggerPoints(*restored.Find(10), restored.star_count()) == (count >= 8 ? 20U : count >= 6 ? 10U : 5U), "StarsTrigger house points");
+        // One award path: only stars_award pays; the outcome cutscene pays nothing.
+        unsigned paid = 0, paying = 0;
+        for (const auto& effect : effects) if (const auto points = StarsAwardHousePoints(restored, effect)) { paid += points; ++paying; }
+        Check(paying == 1 && paid == (count >= 8 ? 20U : count >= 6 ? 10U : 5U), "StarsTrigger pays exactly once");
+        Check(restored.Touch(10), "second stars contact");
+        unsigned repaid = 0;
+        for (const auto& effect : restored.DrainEffects()) repaid += StarsAwardHousePoints(restored, effect);
+        Check(repaid == 0, "consumed StarsTrigger pays nothing again");
     }
     Hp1ActorVisualCensus cycle; cycle.status = Hp1ProfileStatus::ok;
     auto loop = Actor(30, "Engine.Dispatcher", "Loop"); loop.serialized_properties = {Text("OutEvents", "Loop")};
@@ -207,6 +218,56 @@ void Synthetic() {
     corrupt_effect.replace(last+1,1,"7");
     const auto before_bad=emitted_restore.Serialize();
     Check(!emitted_restore.Restore(corrupt_effect) && emitted_restore.Serialize()==before_bad, "invalid queued effect rejects transactionally");
+}
+
+void RoundRobins() {
+    for (const bool loop : {false, true}) {
+        Hp1ActorVisualCensus census; census.status = Hp1ProfileStatus::ok;
+        auto robin = Actor(40, "Engine.RoundRobin", "Robin");
+        robin.serialized_properties = {Text("OutEvents", "A"), Text("OutEvents", "B", 1), Text("OutEvents", "Skipped", 3)};
+        if (loop) robin.serialized_properties.push_back(Bool("bLoop", true));
+        census.actors = {robin, Actor(41, "Engine.SpecialEvent", "A"), Actor(42, "Engine.SpecialEvent", "B"),
+            Actor(43, "Engine.SpecialEvent", "Skipped")};
+        MapEventGraph graph; Check(graph.Load(census), "round robin graph loads");
+        Check(graph.Find(40)->outputs.size() == 2, "round robin stops at its first empty OutEvents slot");
+        std::vector<std::int32_t> order;
+        for (unsigned i = 0; i < 4; ++i) {
+            Check(graph.Dispatch("Robin"), "round robin trigger");
+            for (const auto& e : graph.DrainEffects()) order.push_back(e.actor_reference);
+            if (i == 1) {
+                MapEventGraph resumed; Check(resumed.Load(census) && resumed.Restore(graph.Serialize()), "round robin position restores");
+                Check(resumed.Dispatch("Robin"), "restored robin trigger");
+                const auto next = resumed.DrainEffects();
+                Check(loop ? next.size() == 1 && next[0].actor_reference == 41 : next.empty(), "restored robin keeps spent or wrapped index");
+            }
+        }
+        Check(loop ? order == std::vector<std::int32_t>{41, 42, 41, 42} : order == std::vector<std::int32_t>{41, 42},
+            loop ? "bLoop robin wraps" : "default RoundRobin is spent after its last event");
+    }
+}
+
+void OwnedGrounds(const std::filesystem::path& root) {
+    const auto census = inspect_hp1_actor_visuals(root / "Maps/Lev2_HogFront.unr");
+    MapEventGraph graph; Check(graph.Load(census), "owned grounds graph load");
+    std::int32_t trigger = 0;
+    for (const auto& n : graph.nodes()) if (n.object_name == "spellTrigger13") trigger = n.actor_reference;
+    Check(trigger != 0, "owned dragon 1 spell trigger");
+    std::map<std::string, unsigned> beans; unsigned flashes = 0, hits_with_effects = 0;
+    for (unsigned hit = 0; hit < 10; ++hit) {
+        (void)graph.Spell(trigger);
+        Check(graph.Advance(2), "owned dragon chain advances");
+        const auto effects = graph.DrainEffects();
+        if (!effects.empty()) ++hits_with_effects;
+        for (const auto& e : effects) {
+            const auto* node = graph.Find(e.actor_reference);
+            if (e.kind == MapEventKind::actor_trigger && node->class_name == "hpbase.spawnthingy" && node->tag.starts_with("dragbean")) ++beans[node->tag];
+            if (e.kind == MapEventKind::sound) ++flashes;
+        }
+    }
+    Check(hits_with_effects == 4, "owned RoundRobin0 is spent after DragonDis1..4");
+    Check(beans["dragbean1"] == 1 && beans["dragbean2"] == 1 && beans["dragbean3"] == 2, "owned Dragbean3 is triggered twice (4 beans)");
+    Check(!graph.Find(trigger)->active, "owned Counter3 switches spellTrigger13 off after eight hits");
+    std::cout << "OWNED_MAP5_DRAGON=PASS sound_events=" << flashes << '\n';
 }
 
 void Owned(const std::filesystem::path& root) {
@@ -252,9 +313,10 @@ void Owned(const std::filesystem::path& root) {
 int main(int argc, char** argv) {
     try {
         Synthetic();
+        RoundRobins();
         MoverMath();
         ZoneMath();
-        if (argc == 2) Owned(std::filesystem::path(argv[1]));
+        if (argc == 2) { Owned(std::filesystem::path(argv[1])); OwnedGrounds(std::filesystem::path(argv[1])); }
         std::cout << "MAP_EVENT_GRAPH=PASS checks=" << checks << '\n';
         return 0;
     } catch (const std::exception& e) { std::cerr << "MAP_EVENT_GRAPH=FAIL " << e.what() << '\n'; return 1; }

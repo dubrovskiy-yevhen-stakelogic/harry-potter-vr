@@ -23,7 +23,7 @@ $rootFiles = @(
     'INSTALL.bat', 'docs/BUILDING.md', 'tools/workspace/INSTALL-PLAYER.ps1',
     'tools/workspace/EXPORT-SOURCE-KIT.ps1', 'tools/workspace/BUILD-QUEST-DEBUG.ps1',
     'tools/workspace/PACKAGE-QUEST-DEBUG.ps1', 'tools/workspace/VERIFY-QUEST-APK.ps1', 'tools/workspace/IMPORT-QUEST-DATA.ps1',
-    'tools/workspace/BUILD-QUEST-RELEASE.ps1', 'tools/workspace/PACKAGE-QUEST-PLAYER.ps1',
+    'tools/workspace/BUILD-QUEST-RELEASE.ps1', 'tools/workspace/BUILD-PCVR.ps1', 'tools/workspace/PACKAGE-PLAYER.ps1',
     'tools/workspace/PREPARE-QUEST-AUDIO.ps1', 'tools/workspace/PREPARE-QUEST-FRONTEND.ps1', 'tools/workspace/RUN-LATEST-VR.cmd',
     'tools/workspace/PREPARE-QUEST-CHALLENGE.ps1', 'tools/workspace/PREPARE-QUEST-BROOM.ps1',
     'tools/test-quest-broom-preparation.ps1', 'tools/workspace/PREPARE-QUEST-CHARMS.ps1',
@@ -34,15 +34,18 @@ $rootFiles = @(
     'tools/release/INSTALL.bat', 'tools/release/CHANGELOG.md',
     'tools/release/PLAYER-INSTALL.md', 'tools/release/TEST-PLAYER-INSTALL.ps1',
     'tools/release/TEST-ADB-BOOTSTRAP.ps1', 'tools/release/TEST-FFMPEG-BOOTSTRAP.ps1',
+    'tools/release/pcvr/README.md', 'tools/release/pcvr/INSTALL-PCVR.bat', 'tools/release/pcvr/PLAY-PCVR.bat',
+    'tools/release/pcvr/PLAY-PCVR-STEAMVR.bat', 'tools/release/pcvr/PLAY-PCVR-META.bat', 'tools/release/pcvr/PLAY-PCVR-VD.bat',
     'cmake/HPVRVoice.cmake', 'tools/voice/CMakeLists.txt',
-    'tools/voice/FETCH-VOICE-DEPENDENCIES.ps1', 'tools/voice/BUILD-VOICE-CHECKS.ps1',
+    'tools/voice/FETCH-VOICE-DEPENDENCIES.ps1', 'tools/voice/BUILD-VOICE-CHECKS.ps1', 'tools/voice/CHECK-VOICE-CLIPS.ps1',
     'tools/voice/TEST-VOICE-APK-PAYLOAD.ps1', 'tools/voice/VOICE-ASSETS.psd1',
     'tools/voice/VOICE-APK-PAYLOAD.ps1',
     'tools/voice/BUILD-NEURAL-VOICE-RUNTIME.ps1', 'tools/voice/NEURAL-RUNTIME-NOTICES.psd1',
     'tools/voice/TEST-NEURAL-VOICE-RUNTIME.ps1',
     'tools/voice/flipendo.keywords', 'tools/voice/voice_keyword_probe.cpp', 'tools/voice/README.md',
     'docs/architecture.md', 'docs/wand-gesture-contract.md',
-    'docs/RELEASE-BUILD.md', 'docs/THIRD-PARTY-NOTICES.md', 'docs/VOICE-HOTFIX-0.1.2.1.md',
+    'docs/RELEASE-BUILD.md', 'docs/PCVR-BUILD.md', 'docs/THIRD-PARTY-NOTICES.md', 'docs/VOICE-HOTFIX-0.1.2.1.md',
+    'docs/VOICE-FIVE-SPELLS.md',
     'docs/CLASSIC-CASTING-AND-CHALLENGE.md', 'docs/FLIPENDO-CHALLENGE.md', 'docs/LOADING-AND-PICKUPS.md',
     'tools/xr-runtime-probe/Cargo.toml', 'tools/xr-runtime-probe/Cargo.lock',
     'tools/xr-runtime-probe/rust-toolchain.toml', 'tools/xr-runtime-probe/build.rs'
@@ -51,6 +54,7 @@ $optionalRootFiles = @('LICENSE', 'LICENSE.md', 'LICENSE.txt', 'COPYING', 'COPYI
 $treeRules = @(
     @{ Path = 'src'; Extensions = @('.cpp', '.c', '.h', '.hpp', '.inl', '.cmake'); Names = @('CMakeLists.txt') },
     @{ Path = 'android/app/src/main'; Extensions = @('.cpp', '.c', '.h', '.hpp', '.inl', '.cmake', '.vert', '.frag', '.xml', '.java', '.kt'); Names = @('CMakeLists.txt') },
+    @{ Path = 'pcvr'; Extensions = @('.cpp', '.h', '.cmake', '.rc', '.manifest'); Names = @('CMakeLists.txt') },
     @{ Path = 'tools/xr-runtime-probe/src'; Extensions = @('.rs', '.wgsl'); Names = @() }
 )
 $excludedDirectories = @(

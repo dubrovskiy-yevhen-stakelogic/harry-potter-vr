@@ -8,8 +8,31 @@
 #include <sstream>
 #include "hpvr/quest_startup.h"
 
+namespace {
+using Point3=std::array<float,3>;
+float Dot3(const Point3& a,const Point3& b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+Point3 Minus3(const Point3& a,const Point3& b){return {a[0]-b[0],a[1]-b[1],a[2]-b[2]};}
+// Distance from a point to the surface of a triangle. The chandelier candles are painted in the
+// middle of a panel, so their flames are far from every corner but still on the mesh.
+float TriangleDistance(const Point3& p,const Point3& a,const Point3& b,const Point3& c){
+    const auto edge=[&](const Point3& from,const Point3& to){
+        const auto d=Minus3(to,from),r=Minus3(p,from);const float length=Dot3(d,d);
+        const float t=length>0?std::clamp(Dot3(r,d)/length,0.0F,1.0F):0.0F;
+        const Point3 gap{r[0]-d[0]*t,r[1]-d[1]*t,r[2]-d[2]*t};return std::sqrt(Dot3(gap,gap));
+    };
+    const float nearest=std::min({edge(a,b),edge(b,c),edge(c,a)});
+    const auto u=Minus3(b,a),v=Minus3(c,a),w=Minus3(p,a);
+    const float uu=Dot3(u,u),uv=Dot3(u,v),vv=Dot3(v,v),wu=Dot3(w,u),wv=Dot3(w,v),scale=uu*vv-uv*uv;
+    if(scale<=1e-12F)return nearest;
+    const float s=(vv*wu-uv*wv)/scale,t=(uu*wv-uv*wu)/scale;
+    if(s<0||t<0||s+t>1)return nearest;
+    const Point3 gap{w[0]-u[0]*s-v[0]*t,w[1]-u[1]*s-v[1]*t,w[2]-u[2]*s-v[2]*t};
+    return std::min(nearest,std::sqrt(Dot3(gap,gap)));
+}
+}  // namespace
+
 int main(int argc, char** argv) {
-    if (argc != 3 && argc!=4) { std::cerr << "usage: hpvr_quest_intro_probe <owned-root> <pcm-cache|--wand-only> [startup-rgba]\n"; return 2; }
+    if (argc != 3 && argc!=4) { std::cerr << "usage: hpvr_quest_intro_probe <owned-root> <pcm-cache|--wand-only|--no-audio> [startup-rgba]\n"; return 2; }
     using namespace hpvr::quest;
     try {
         const std::filesystem::path root(argv[1]);
@@ -20,6 +43,8 @@ int main(int argc, char** argv) {
         }
         std::cout << "STARTUP_WAND_CHECK=PASS vertices=" << startup_wand.size() << '\n';
         if (std::string_view(argv[2]) == "--wand-only") return 0;
+        // Everything except the decoded clips, for the owned-data test.
+        const bool check_audio=std::string_view(argv[2])!="--no-audio";
         const auto startup=LoadWarnerStartup(root);if(startup.size()!=640*480*4)return 33;
         if(argc==4){std::ofstream out(argv[3],std::ios::binary);out.write(reinterpret_cast<const char*>(startup.data()),startup.size());}
         const auto map = root / "Maps/Lev_Tut1.unr";
@@ -99,11 +124,11 @@ int main(int argc, char** argv) {
                 &fixture_count,&fixture_actors,&world.glows,&world.flames,&knights)) return 6;
         if(knights.size()!=6)return 6;
         for(std::size_t i=initial_flames;i<world.flames.size();++i){
-            float nearest=1000;for(std::size_t j=map_count;j<knights.front().first;++j){
-                const auto& v=vertices[j];const auto& p=world.flames[i].position;
-                nearest=std::min(nearest,std::sqrt((v.position[0]-p[0])*(v.position[0]-p[0])+(v.position[1]-p[1])*(v.position[1]-p[1])+(v.position[2]-p[2])*(v.position[2]-p[2])));
-            }
-            if(nearest>.10F)return 35;
+            const auto corner=[&](std::size_t v){const auto& p=vertices[v].position;return Point3{p[0],p[1],p[2]};};
+            float nearest=1000;
+            for(std::size_t j=map_count;j+2<knights.front().first;j+=3)
+                nearest=std::min(nearest,TriangleDistance(world.flames[i].position,corner(j),corner(j+1),corner(j+2)));
+            if(nearest>.10F){std::cerr<<"flame_gap index="<<i<<" distance="<<nearest<<'\n';return 35;}
         }
         std::cout<<"CANDLE_ANCHORS=PASS count="<<world.flames.size()-initial_flames<<" maximum_mesh_gap_m=0.10\n";
         const auto aim_triangles=BuildPropAimTriangles(vertices,map_count,knights);
@@ -120,7 +145,10 @@ int main(int argc, char** argv) {
         QuestSpellTargets targets;
         if (!LoadOwnedCharacters(root,map,start,yaw,layers,vertices,map_count,world.lights,
                 &vertices,&pixels,&layers,&frame_vertices,&frame_count,&actors,&targets)) return 8;
-        if (actors.size()!=22+world.children.prototypes.size() || doors.size()!=5) return 9;
+        if (actors.size()!=22+world.children.prototypes.size() || doors.size()!=15) {  // the 5 classroom doors and 10 other movers
+            std::cerr<<"cast="<<actors.size()<<" child_models="<<world.children.prototypes.size()<<" doors="<<doors.size()<<'\n';
+            return 9;
+        }
         const auto main_actor=std::ranges::find_if(actors,[](const auto& a){return a.actor_reference==1672;});
         if(main_actor==actors.end()) return 9;
         const auto harry=std::ranges::find_if(actors,[](const auto& a){return a.actor_reference==603;});
@@ -199,7 +227,7 @@ int main(int argc, char** argv) {
             std::ostringstream name;
             name<<source.object_name<<'.'<<std::hex<<std::setw(8)<<std::setfill('0')<<hash<<".s16";
             const auto pcm=std::filesystem::path(argv[2])/name.str();
-            if(!std::filesystem::exists(pcm) || std::filesystem::file_size(pcm)<960) return 13;
+            if(check_audio&&(!std::filesystem::exists(pcm) || std::filesystem::file_size(pcm)<960)) return 13;
         }
         auto expected = std::uint64_t(map_count)+fixture_count;
         for(const auto& door:doors)expected+=door.vertex_count;
@@ -208,30 +236,25 @@ int main(int argc, char** argv) {
         if(vertices.size()!=expected || pixels.size()!=std::uint64_t(scene.texture_layer_width)*scene.texture_layer_height*layers*4) return 14;
         QuestFrontEnd frontend;
         if(!LoadFrontAssets(root,&frontend.assets))return 17;
-        constexpr std::array<const char*,4> appended_effects{"pickup_star","vase_breaking","cauldron_flip","save_game"};
-        constexpr std::size_t dialogue_prefix_count=79;
-        constexpr std::size_t expected_gameplay_audio=dialogue_prefix_count+appended_effects.size();
-        if(frontend.assets.gameplay_audio.size()!=expected_gameplay_audio||frontend.assets.bump_speech.size()!=10||
+        // The four effects follow the speech; later sounds are appended and looked up by name.
+        constexpr std::array<std::string_view,4> required_effects{"pickup_star","vase_breaking","cauldron_flip","save_game"};
+        constexpr std::size_t minimum_speech=79;
+        const auto& sounds=frontend.assets.gameplay_audio;
+        const bool effects=std::ranges::all_of(required_effects,[&](std::string_view name){
+            return std::ranges::any_of(sounds,[&](const auto& sound){return AsciiFold(sound.object_name)==name;});});
+        if(sounds.size()<minimum_speech+required_effects.size()||!effects||frontend.assets.bump_speech.size()!=10||
            frontend.assets.frog_pickup.samples.empty()||frontend.assets.card_pickup.status!=hpvr::wand::Hp1ProfileStatus::ok){
-            std::cerr<<"gameplay_audio_count="<<frontend.assets.gameplay_audio.size()<<" expected="<<expected_gameplay_audio
+            std::cerr<<"gameplay_audio_count="<<sounds.size()<<" effects="<<effects
                 <<" bump_speech_count="<<frontend.assets.bump_speech.size()<<" expected_bump_speech=10"
                 <<" frog_samples="<<frontend.assets.frog_pickup.samples.size()
                 <<" card_pickup_ok="<<(frontend.assets.card_pickup.status==hpvr::wand::Hp1ProfileStatus::ok)<<'\n';
             return 25;
         }
-        for(std::size_t i=0;i<appended_effects.size();++i){
-            const auto& name=frontend.assets.gameplay_audio[dialogue_prefix_count+i].object_name;
-            if(AsciiFold(name)!=appended_effects[i]){
-                std::cerr<<"gameplay_effect_index="<<dialogue_prefix_count+i<<" actual="<<name<<" expected="<<appended_effects[i]<<'\n';
-                return 25;
-            }
-        }
         for(const auto& source:frontend.assets.gameplay_audio){
             const auto cache=std::filesystem::path(argv[2])/AudioCacheName(source);
-            if(!std::filesystem::exists(cache)){std::cerr<<"missing_gameplay_audio_cache="<<cache.string()<<'\n';return 25;}
+            if(check_audio&&!std::filesystem::exists(cache)){std::cerr<<"missing_gameplay_audio_cache="<<cache.string()<<'\n';return 25;}
         }
-        std::cout<<"GAMEPLAY_AUDIO=PASS count="<<expected_gameplay_audio
-            <<" appended=pickup_star,vase_breaking,cauldron_flip,save_game\n";
+        std::cout<<"GAMEPLAY_AUDIO=PASS count="<<sounds.size()<<'\n';
         std::vector<BeanDraw> beans;
         if(!LoadOwnedBeans(root,map,start,yaw,vertices,pixels,layers,beans,&triangles))return 28;
         for(const auto& bean:beans){
@@ -251,7 +274,7 @@ int main(int argc, char** argv) {
         if(std::abs(rest_foot)>.001F||highest_foot<.10F||
            !FindPropGroundBelow(triangles,frog->position,&frog_floor)||std::abs(frog_floor-frog->position[1])>.001F)return 37;
         std::cout<<"FROG_ANIMATION=PASS frames="<<frog->frames<<" ground_error="<<rest_foot<<" hop_height="<<highest_foot<<'\n';
-        if(std::ranges::count_if(actors,[](const auto& a){return IsClassroomActor(a.actor_reference);})!=7||fixture_actors!=60)return 38;
+        if(std::ranges::count_if(actors,[](const auto& a){return IsClassroomActor(a.actor_reference);})!=7||fixture_actors!=78)return 38;
         const auto ghost=std::ranges::find_if(actors,[](const auto& a){return a.actor_reference==3148;});
         if(ghost==actors.end()||ghost->enabled||!ghost->clips.contains("breathe")||
            !(vertices[ghost->clips.at("breathe").first_vertex].polygon_flags&0x20000000U))return 38;
@@ -259,7 +282,7 @@ int main(int argc, char** argv) {
         std::map<std::string,FrontDrawRange> frontend_draws;std::uint32_t ui_vertices=0;
         if(!AppendFrontGeometry(frontend,vertices,pixels,layers,frontend_draws,ui_vertices))return 17;
         // Runtime appends one animated fire layer after the UI/scene arrays.
-        if(vertices.size()!=expected+ui_vertices || pixels.size()!=std::uint64_t(256)*256*layers*4 || layers+1>256) return 17;
+        if(vertices.size()!=expected+ui_vertices || pixels.size()!=std::uint64_t(256)*256*layers*4 || layers+1>kMaximumCombinedTextureLayers) return 17;
         for(const auto& [key,range]:frontend_draws)
             if(range.first+range.count>vertices.size()||range.count%6)return 17;
         std::cout<<"frontend_screens="<<frontend_draws.size()<<" frontend_vertices="<<ui_vertices<<" texture_layers="<<layers<<"\n";

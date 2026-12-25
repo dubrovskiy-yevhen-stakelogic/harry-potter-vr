@@ -1,6 +1,7 @@
 #include "hpvr/hp1_package_linker.h"
 #include "hp1_lightmap_baker.h"
 #include "hp1_lightmap_repair.h"
+#include "hp1_dynamic_lightmap_bake.h"
 
 #include <algorithm>
 #include <cctype>
@@ -334,6 +335,31 @@ private:
                 return complete_import(
                     import_index, std::move(resolved), states, resolved_imports);
             }
+            // Lev3_Troll imports HPSounds.Hub3_sfx.Hub5_sfx.
+            // Vold_Pillar_Thump_06; HPSounds only has Hub5_sfx.Vold_Pillar_Thump_06.
+            // A sound whose group path is wrong but whose leaf names exactly one
+            // export of the same class links to that export instead of failing
+            // the whole map (retail logs a failed import and plays on).
+            if (ascii_equal_fold(import.qualified_class_name, "Engine.Sound")) {
+                const Hp1PackageExport* unique = nullptr;
+                bool ambiguous = false;
+                for (const auto& candidate : target->second.table.exports) {
+                    if (candidate.object_path.empty() ||
+                        !ascii_equal_fold(candidate.object_path.back(), import.object_path.back()) ||
+                        !ascii_equal_fold(candidate.qualified_class_name, import.qualified_class_name)) {
+                        continue;
+                    }
+                    ambiguous = unique != nullptr;
+                    unique = &candidate;
+                }
+                if (unique != nullptr && !ambiguous) {
+                    resolved.target_kind = Hp1ImportTargetKind::export_object;
+                    resolved.target_reference = unique->reference;
+                    resolved.target_object_path = normalized_export_path(*unique);
+                    return complete_import(
+                        import_index, std::move(resolved), states, resolved_imports);
+                }
+            }
             link_fail(Hp1PackageLinkStatus::missing_target_export,
                       "package '" + source.package->package_name +
                           "' has no exact target export in package '" +
@@ -574,6 +600,15 @@ Hp1CharacterManifest build_hp1_character_manifest(
                 }
             };
             collect_skins(actor.serialized_properties,map_source);
+            std::optional<std::uint8_t> render_style;
+            const auto collect_style = [&](const auto& properties) {
+                if(render_style)return;
+                for(const auto& property:properties)if(ascii_equal_fold(property.name,"Style") &&
+                    property.kind==1 && property.value.size()==1 && property.array_index<=0){
+                    render_style=property.value.front();return;
+                }
+            };
+            collect_style(actor.serialized_properties);
             bool resolution_failed = false;
             bool hidden = actor.hidden_serialized && actor.hidden;
             bool hidden_known = actor.hidden_serialized;
@@ -599,6 +634,7 @@ Hp1CharacterManifest build_hp1_character_manifest(
                 character = character ||
                             path_is_character_base(defaults.super_object_path);
                 collect_skins(defaults.serialized_properties,current_class->package_name);
+                collect_style(defaults.serialized_properties);
                 if (!mesh.has_value() && defaults.mesh_serialized) {
                     mesh = resolve_reference(current_class->package_name,
                                              defaults.mesh_reference);
@@ -615,9 +651,8 @@ Hp1CharacterManifest build_hp1_character_manifest(
                     defaults.draw_type_serialized) {
                     draw_type = defaults.draw_type;
                 }
-                // HPBase.baseProps is the owned visual boundary for HProps.
-                // Continuing into its native Engine.Decoration parent cannot
-                // resolve a UClass export and previously rejected every prop.
+                // HPBase.baseProps is the owned visual boundary for HProps. Continuing into its native
+                // Engine.Decoration parent cannot resolve a UClass export and would reject every prop.
                 // Character-only callers retain their original admission rule.
                 if ((character || (include_decorations&&decoration)) && mesh.has_value()) {
                     break;
@@ -678,6 +713,7 @@ Hp1CharacterManifest build_hp1_character_manifest(
             });
             for(const auto& [slot,skin]:skins) result.actors.back().skins.push_back(skin);
             result.actors.back().hidden_by_default = hidden_by_default;
+            result.actors.back().render_style = render_style.value_or(1);
         }
         result.status = Hp1ProfileStatus::ok;
     } catch (const std::bad_alloc&) {
@@ -768,7 +804,11 @@ Hp1LightmapRepair repair_hp1_bsp_dark_lightmaps(
         if(!maximum_triangle_count) throw std::runtime_error("lightmap repair triangle limit is zero");
         Hp1PackageReadScope reads;
         const auto topology=load_hp1_bsp_topology(map_package);
-        const auto actors=inspect_hp1_actor_visuals(map_package);
+        // The repair re-bakes the cooked tiles to validate them, so it must
+        // see the same Engine.Light defaults the cook used.
+        auto actors=inspect_hp1_actor_visuals(map_package);
+        if(Hp1UsesEngineLightDefaults(map_package.stem().string()))
+            actors=Hp1WithEngineLightDefaults(std::move(actors));
         const auto mesh=build_hp1_bsp_triangle_mesh(topology,0.02F);
         return detail::RepairDarkLightmapAtlas(topology,mesh,actors,
             std::min<std::size_t>(mesh.triangles.size(),maximum_triangle_count),
@@ -777,6 +817,64 @@ Hp1LightmapRepair repair_hp1_bsp_dark_lightmaps(
         result.error=exception.what();
         return result;
     }
+}
+
+Hp1DynamicLightmaps prepare_hp1_dynamic_lightmaps(
+    const std::filesystem::path& map_package, std::uint32_t maximum_triangle_count,
+    std::uint32_t atlas_width, std::uint32_t atlas_height) {
+    Hp1DynamicLightmaps result;
+    try {
+        Hp1PackageReadScope reads;
+        const auto stem=ascii_fold(map_package.stem().string());
+        auto actors=inspect_hp1_actor_visuals(map_package);
+        if(Hp1UsesEngineLightDefaults(stem))actors=Hp1WithEngineLightDefaults(std::move(actors));
+        const auto topology=load_hp1_bsp_topology(map_package);
+        const auto mesh=build_hp1_bsp_triangle_mesh(topology,0.02F);
+        if(actors.status!=Hp1ProfileStatus::ok||mesh.status!=Hp1ProfileStatus::ok)
+            throw std::runtime_error("dynamic light map source is invalid");
+        const auto layout=detail::MakeLightmapLayout(topology,mesh,
+            std::min<std::size_t>(mesh.triangles.size(),maximum_triangle_count));
+        if(layout.size!=atlas_width||layout.size!=atlas_height)
+            throw std::runtime_error("dynamic light map atlas does not match the source");
+        const detail::DarkZoneAmbient dark(topology,actors,stem=="lev_tut1b");
+        const bool authored=Hp1UsesAuthoredZoneAmbient(stem);
+        const Hp1AuthoredZoneAmbient ambient(topology,actors,authored);
+        result=detail::BakeDynamicLightmaps(topology,layout,actors,dark,
+            {stem=="lev_tut1b",authored?&ambient:nullptr});
+    } catch(const std::exception& exception) {
+        result={};
+        result.error=exception.what();
+    }
+    return result;
+}
+
+std::size_t restore_hp1_brush_surface_materials(Hp1BspTopology& brush, const Hp1BspTopology& polygons) {
+    if (brush.status != Hp1ProfileStatus::ok || polygons.status != Hp1ProfileStatus::ok) return 0;
+    const auto valid = [](const Hp1BspTopology& t, const Hp1BspSurface& s) {
+        return s.base_point_index >= 0 && static_cast<std::size_t>(s.base_point_index) < t.points.size() &&
+               s.normal_vector_index >= 0 && static_cast<std::size_t>(s.normal_vector_index) < t.vectors.size();
+    };
+    std::size_t restored = 0;
+    for (auto& surface : brush.surfaces) {
+        if (surface.texture_reference != 0 || !valid(brush, surface)) continue;
+        const auto n = brush.vectors[static_cast<std::size_t>(surface.normal_vector_index)];
+        const auto b = brush.points[static_cast<std::size_t>(surface.base_point_index)];
+        const Hp1BspSurface* match = nullptr;
+        for (const auto& polygon : polygons.surfaces) {
+            if (polygon.texture_reference == 0 || !valid(polygons, polygon)) continue;
+            const auto pn = polygons.vectors[static_cast<std::size_t>(polygon.normal_vector_index)];
+            const auto pb = polygons.points[static_cast<std::size_t>(polygon.base_point_index)];
+            if (pn.x * n.x + pn.y * n.y + pn.z * n.z < 0.999F ||
+                std::abs((pb.x - b.x) * n.x + (pb.y - b.y) * n.y + (pb.z - b.z) * n.z) > 0.5F) continue;
+            match = &polygon;
+            break;
+        }
+        if (!match) continue;
+        surface.texture_reference = match->texture_reference;
+        surface.polygon_flags = match->polygon_flags;
+        ++restored;
+    }
+    return restored;
 }
 
 Hp1TexturedBspScene build_hp1_textured_bsp_scene(
@@ -816,7 +914,7 @@ Hp1TexturedBspScene build_hp1_textured_bsp_scene(
                 return result;
             }
         }
-        const auto topology = brush_model_reference > 0
+        auto topology = brush_model_reference > 0
             ? (authored_brush_polygons
                 ? load_hp1_brush_polygon_topology(map_package, brush_model_reference)
                 : load_hp1_brush_topology(map_package, brush_model_reference))
@@ -826,6 +924,10 @@ Hp1TexturedBspScene build_hp1_textured_bsp_scene(
             result.error = topology.error;
             return result;
         }
+        if (brush_model_reference > 0 && !authored_brush_polygons &&
+            std::ranges::any_of(topology.surfaces, [](const auto& s) { return s.texture_reference == 0; }))
+            result.restored_surface_count = restore_hp1_brush_surface_materials(
+                topology, load_hp1_brush_polygon_topology(map_package, brush_model_reference));
         const auto mesh = build_hp1_bsp_triangle_mesh(
             topology, meters_per_unreal_unit);
         if (mesh.status != Hp1ProfileStatus::ok) {
@@ -841,12 +943,19 @@ Hp1TexturedBspScene build_hp1_textured_bsp_scene(
 
         const auto& package_paths=prepared.package_paths;
         const auto& imports=prepared.imports;
-        const auto light_actors=detail::GatherLightSources(prepared.actors);
+        // Lights left at Engine.Light defaults are real lights (per-map rollout).
+        const bool engine_light_defaults = Hp1UsesEngineLightDefaults(map_package.stem().string());
+        const auto defaulted_actors = engine_light_defaults
+            ? Hp1WithEngineLightDefaults(prepared.actors) : Hp1ActorVisualCensus{};
+        const auto light_actors=detail::GatherLightSources(
+            engine_light_defaults ? defaulted_actors : prepared.actors);
         const detail::DarkZoneAmbient dark_zone_ambient(topology, prepared.actors,
             brush_model_reference == 0 && ascii_fold(map_package.stem().string()) == "lev_tut1b");
         const bool outdoor_lesson = ascii_fold(map_package.stem().string()) == "lev_tut2";
+        const bool authored_zone_ambient = outdoor_lesson ||
+            Hp1UsesAuthoredZoneAmbient(map_package.stem().string());
         const Hp1AuthoredZoneAmbient authored_ambient(topology, prepared.actors,
-                                                     outdoor_lesson && brush_model_reference == 0);
+                                                     authored_zone_ambient && brush_model_reference == 0);
 
         const auto layout = detail::MakeLightmapLayout(topology, mesh, selected_count);
         const auto& placements = layout.placements;
@@ -862,6 +971,8 @@ Hp1TexturedBspScene build_hp1_textured_bsp_scene(
             std::uint32_t width{1};
             std::uint32_t height{1};
             bool fallback{true};
+            std::uint32_t frames{1};        // FireTexture flipbook: consecutive layers
+            std::uint32_t render_flags{};   // kHp1SurfaceFlipbook / kHp1SurfaceWet
             std::vector<std::uint8_t> rgba8;
         };
         std::map<std::int32_t, Material> materials;
@@ -874,6 +985,30 @@ Hp1TexturedBspScene build_hp1_textured_bsp_scene(
 
         std::uint32_t next_layer = 1;
         for (auto& [reference, material] : materials) {
+            // This level contains a partially textured door. A null surface uses
+            // the owned engine default; unresolved named materials still fail.
+            if(reference==0&&materials.size()>1&&(ascii_fold(map_package.stem().string())=="lev2_hogfront"||
+               brush_model_reference>0/* a mover's null face: LevelInfo.DefaultTexture, not our checker */)){
+                const auto engine=data_root/"system/Engine.u";
+                const auto table=inspect_hp1_package_link_table(engine);
+                const auto entry=std::ranges::find_if(table.exports,[](const auto& e){return
+                    ascii_equal_fold(e.qualified_class_name,"Engine.Texture")&&!e.object_path.empty()&&
+                    ascii_equal_fold(e.object_path.back(),"DefaultTexture");});
+                if(table.status!=Hp1ProfileStatus::ok||entry==table.exports.end()){
+                    result.error="owned engine default texture is missing";return result;
+                }
+                auto texture=load_hp1_p8_texture(engine,entry->reference,material.masked);
+                if(texture.status!=Hp1ProfileStatus::ok||texture.mips.empty()){
+                    result.error="owned engine default texture could not be decoded";return result;
+                }
+                material.layer=next_layer++;material.width=texture.mips.front().width;
+                material.height=texture.mips.front().height;material.fallback=false;
+                material.rgba8=std::move(texture.rgba8);
+                result.texture_layer_names.resize(next_layer);result.texture_layer_names[material.layer]="defaulttexture";
+                result.texture_layer_width=std::max(result.texture_layer_width,material.width);
+                result.texture_layer_height=std::max(result.texture_layer_height,material.height);
+                ++result.decoded_texture_count;continue;
+            }
             if (reference >= 0) {
                 continue;
             }
@@ -883,6 +1018,26 @@ Hp1TexturedBspScene build_hp1_textured_bsp_scene(
                 return result;
             }
             const auto& target = *imported->second;
+            // Procedural fire: eight consecutive looped frames.
+            if (target.target_kind == Hp1ImportTargetKind::export_object && target.target_reference > 0 &&
+                ascii_equal_fold(target.qualified_class_name, "Fire.FireTexture")) {
+                const auto fire_path = package_paths.find(ascii_fold(target.target_package));
+                if (fire_path == package_paths.end()) continue;
+                auto fire = load_hp1_fire_texture(fire_path->second, target.target_reference,
+                                                  kHp1FireFrames);
+                if (fire.status != Hp1ProfileStatus::ok) continue;
+                material.masked = material.masked || (fire.polygon_flags & 2U) != 0;
+                material.layer = next_layer; material.frames = fire.frame_count; next_layer += fire.frame_count;
+                material.render_flags = fire.frame_count > 1U ? kHp1SurfaceFlipbook : 0U;
+                result.texture_layer_names.resize(std::max<std::size_t>(result.texture_layer_names.size(), next_layer));
+                for (auto layer = material.layer; layer < next_layer; ++layer) result.texture_layer_names[layer] = ascii_fold(fire.object_name);
+                material.width = fire.width; material.height = fire.height; material.fallback = false;
+                material.rgba8 = std::move(fire.rgba8);
+                result.texture_layer_width = std::max(result.texture_layer_width, material.width);
+                result.texture_layer_height = std::max(result.texture_layer_height, material.height);
+                ++result.decoded_texture_count;
+                continue;
+            }
             if (target.target_kind != Hp1ImportTargetKind::export_object ||
                 target.target_reference <= 0 ||
                 !(ascii_equal_fold(target.qualified_class_name, "Engine.Texture") ||
@@ -914,6 +1069,7 @@ Hp1TexturedBspScene build_hp1_textured_bsp_scene(
                 return result;
             }
             material.masked=material.masked||(texture.polygon_flags&2U)!=0;
+            if(ascii_equal_fold(target.qualified_class_name,"Fire.WetTexture"))material.render_flags|=kHp1SurfaceWet;
             material.layer = next_layer++;
             if(result.texture_layer_names.size()<=material.layer)result.texture_layer_names.resize(material.layer+1);
             if(!target.target_object_path.empty())result.texture_layer_names[material.layer]=ascii_fold(target.target_object_path.back());
@@ -976,14 +1132,15 @@ Hp1TexturedBspScene build_hp1_textured_bsp_scene(
             if (material.fallback) {
                 continue;
             }
+            for (std::uint32_t frame = 0; frame < material.frames; ++frame)
             for (std::uint32_t y = 0; y < result.texture_layer_height; ++y) {
                 for (std::uint32_t x = 0; x < result.texture_layer_width; ++x) {
                     const auto source =
-                        (static_cast<std::size_t>(y % material.height) *
+                        ((static_cast<std::size_t>(frame) * material.height + y % material.height) *
                              material.width +
                          x % material.width) *
                         4U;
-                    write_pixel(material.layer, x, y,
+                    write_pixel(material.layer + frame, x, y,
                                 material.rgba8.data() + source);
                 }
             }
@@ -1005,7 +1162,8 @@ Hp1TexturedBspScene build_hp1_textured_bsp_scene(
             const auto& light_map = topology.light_maps[map_index];
             const auto pixels = detail::BakeLightmapTile(topology, light_actors,
                 dark_zone_ambient, placement, map_index, true, true, true,
-                outdoor_lesson ? &authored_ambient : nullptr);
+                authored_zone_ambient ? &authored_ambient : nullptr,
+                ascii_fold(map_package.stem().string()) != "lev_tut1b");
             detail::VisitLightmapTile(light_map, placement, pixels, write_lightmap_pixel);
             const auto width=static_cast<std::size_t>(light_map.u_clamp);
             const auto height=static_cast<std::size_t>(light_map.v_clamp);
@@ -1072,7 +1230,7 @@ Hp1TexturedBspScene build_hp1_textured_bsp_scene(
                     },
                     lightmap_uv,
                     material->second.layer,
-                    surface.polygon_flags|(material->second.masked?2U:0U),
+                    (surface.polygon_flags & ~kHp1SurfaceRenderFlags)|(material->second.masked?2U:0U)|material->second.render_flags,
                     has_lightmap ? 1U : 0U,
                     triangle.node_index,
                     triangle.surface_index,

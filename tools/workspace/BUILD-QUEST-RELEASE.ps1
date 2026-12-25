@@ -116,7 +116,7 @@ try {
         $plainPassword = $null
         [Array]::Clear($randomBytes, 0, $randomBytes.Length)
         $keyArguments = @('-genkeypair', '-noprompt', '-alias', $alias, '-keyalg', 'RSA', '-keysize', '4096',
-            '-sigalg', 'SHA256withRSA', '-validity', '10000', '-dname', 'CN=HPVR Demo Release',
+            '-sigalg', 'SHA256withRSA', '-validity', '10000', '-dname', 'CN=HPVR Release',
             '-storetype', 'PKCS12', '-keystore', $keystore,
             '-storepass:env', 'HPVR_RELEASE_STORE_PASSWORD', '-keypass:env', 'HPVR_RELEASE_STORE_PASSWORD')
         & $keytool @keyArguments

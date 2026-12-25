@@ -10,7 +10,10 @@
 namespace hpvr::quest {
 
 enum class GestureVisualState { Idle, Recording, Accepted, Rejected, Canceled };
-enum class GestureSpell : unsigned { Flipendo, Alohomora, Wingardium };
+// Persisted and transported values: append only. Incendio is 3, Lumos
+// is 4.
+enum class GestureSpell : unsigned { Flipendo, Alohomora, Wingardium, Incendio, Lumos };
+inline constexpr unsigned kGestureSpellCount = 5;
 
 struct GestureSample {
     std::int64_t predicted_display_time_ns = 0;
@@ -49,6 +52,13 @@ struct GestureShapeMatch {
 [[nodiscard]] GestureShapeMatch CompareGameplayAlohomoraShape(
     std::span<const std::array<float, 2>> drawn,
     std::span<const std::array<float, 2>> pattern);
+// Gameplay Incendio checks the flame's structure: the stroke starts and ends
+// inside the figure, winds once around it and has one sharp apex at its
+// farthest point. Size, angle, aspect, direction and handedness are free.
+// Open coils (Flipendo), keyholes (Alohomora), crescents (Lumos), zig-zags,
+// figure eights and plain circles fail.
+[[nodiscard]] GestureShapeMatch CompareGameplayIncendioShape(
+    std::span<const std::array<float, 2>> drawn);
 
 // A completed attempt only: bounded geometric diagnostics, never raw tracking
 // history on disk. Serial changes for rejected and canceled attempts as well.
@@ -91,10 +101,15 @@ public:
     QuestGesture(const QuestGesture&) = delete;
     QuestGesture& operator=(const QuestGesture&) = delete;
 
-    // Load every gesture that targeting can select on this map, including on resume.
-    [[nodiscard]] bool LoadMapProfiles(const std::filesystem::path& data_root, unsigned map_id);
     [[nodiscard]] bool LoadFlipendoProfile(const std::filesystem::path& data_root);
-    [[nodiscard]] bool LoadProfiles(const std::filesystem::path& data_root, bool include_charms);
+    // include_incendio adds IncendioPattern with its Lev2_Inc_A lesson
+    // overrides; the map table decides (HasIncendioSpellProfile).
+    [[nodiscard]] bool LoadProfiles(const std::filesystem::path& data_root, bool include_charms,
+                                    bool include_incendio = false);
+    // Adds LumosPattern (Maps/Lev3_Intro.unr, spelllumas) to the
+    // profiles LoadProfiles already holds. Call after LoadProfiles, which
+    // replaces the whole set. Failure leaves the existing profiles untouched.
+    [[nodiscard]] bool LoadLumosProfile(const std::filesystem::path& data_root);
     // Switching uses preloaded profiles and cancels unfinished or queued casts.
     // An idle recognizer retains its observed release, so acquiring a new rune
     // can start the first held stroke without another trigger press.

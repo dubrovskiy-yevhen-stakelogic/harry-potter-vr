@@ -68,6 +68,14 @@ bool BuildLookOrientation(const std::array<float,3>& from,const std::array<float
     *out=MultiplyQuaternion({0,std::sin(yaw/2),0,std::cos(yaw/2)},
                            {std::sin(pitch/2),0,0,std::cos(pitch/2)});return true;
 }
+ViewPose LevelHeadReference(const ViewPose& head){
+    Matrix4 m;if(!BuildRigidTransform(head,&m))return head;
+    // Forward is -Z; looking straight up or down, the head's up axis carries the heading.
+    float x=m[8],z=m[10];
+    if(std::hypot(x,z)<.05F){const float side=m[9]>0?1.0F:-1.0F;x=-side*m[4];z=-side*m[6];}
+    const float yaw=std::atan2(x,z);
+    return {head.position,{0,std::sin(yaw/2),0,std::cos(yaw/2)}};
+}
 bool MapCinematicEye(const ViewPose& eye,const ViewPose& head,const ViewPose& camera,
                      const ViewPose& reference,ViewPose* out){
     if(!out)return false;std::array<float,4> ref;

@@ -1,4 +1,5 @@
 #include "hpvr/quest_broom_session.h"
+#include "hpvr/quest_broom_trial.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -171,6 +172,32 @@ void TestVrAllowanceAcrossStages() {
     Check(AdvanceSession(state,fixture.config,{1.14F,0,4},1).hits_added==0,
           "VR assistance never bypasses ring order");
 }
+
+// BroomPracticeReferee.GameTrial: comments, popups and countdown ticks.
+void TestTrialVoice() {
+    TrialVoice voice;voice.BeginTrial();
+    TrialInput in;in.remaining=100;in.stage_hoops=20;
+    Check(voice.Advance(in,.05F).timer_tick==1,"above 30 s the first tick is timer_1");
+    in.remaining=99.5F;Check(voice.Advance(in,.05F).timer_tick==0,"one tick per second");
+    in.remaining=12;Check(voice.Advance(in,.05F).timer_tick==4,"timer_4 between 10 and 15 s");
+    in.remaining=4;Check(voice.Advance(in,.05F).timer_tick==6,"timer_6 below 5 s");
+    in.remaining=80;(void)voice.Advance(in,.05F);
+    std::string_view hint;for(int i=0;i<100&&hint.empty();++i)hint=voice.Advance(in,.05F).hint;
+    Check(hint=="ingame_help_18","the boost hint comes 5 s into the trial");
+    in.braking=true;for(int i=0;i<200;++i)Check(voice.Advance(in,.05F).hint.empty(),"a player who braked gets no brake hint");
+    in.braking=false;in.stage=1;Check(voice.Advance(in,.05F).comment=="HOOCH_010","stage 2: smaller hoops");
+    in.stage=0;(void)voice.Advance(in,.05F);in.stage=1;Check(voice.Advance(in,.05F).comment.empty(),"stage comments are said once");
+    in.next_hoop=6;in.hoop_hit=true;in.in_line=.99F;in.speed_ratio=1.2F;
+    Check(voice.Advance(in,.05F).comment.empty(),"one straight fast hoop is not yet well done");
+    Check(voice.Advance(in,.05F).comment=="HOOCH_005","two in a row are");
+    in.in_line=-.2F;Check(voice.Advance(in,.05F).comment.empty(),"comments keep 8 s apart");
+    in.hoop_hit=false;for(int i=0;i<170;++i)(void)voice.Advance(in,.05F);
+    in.hoop_hit=true;Check(voice.Advance(in,.05F).comment=="HOOCH_004","keep your eye on the hoop");
+    in.hoop_hit=false;for(int i=0;i<170;++i)(void)voice.Advance(in,.05F);
+    in.next_hoop=2;in.wall_hit=true;Check(voice.Advance(in,.05F).comment.empty(),"no comment near the stage start");
+    in.next_hoop=6;Check(voice.Advance(in,.05F).comment=="HOOCH_009","watch yourself after a wall");
+    in.remaining=2;in.wall_hit=false;in.stage=2;Check(voice.Advance(in,.05F).comment.empty(),"no stage comment in the last 3 s");
+}
 } // namespace
 
 int main() {
@@ -180,6 +207,7 @@ int main() {
         TestDiscontinuities();
         TestInvalidConfiguration();
         TestVrAllowanceAcrossStages();
+        TestTrialVoice();
         std::cout << "BROOM_SESSION_TESTS=PASS\n";
         return 0;
     } catch (const std::exception& error) {

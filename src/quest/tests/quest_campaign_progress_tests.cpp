@@ -121,7 +121,7 @@ int main(int argc,char** argv){
             const auto& p=*prior;
             Check(p.completed_maps==((1U<<map)-1U),"only earlier maps are completed");
             Check(p.house_points[kGryffindor]==std::array<unsigned,4>{0,50,70,90}[map],"perfect single-story score excludes replay farming");
-            Check(p.banked_beans==std::array<unsigned,4>{0,29,66,70}[map],"only earlier-map beans enter the bank");
+            Check(p.banked_beans==std::array<unsigned,4>{0,4,41,45}[map],"only earlier-map beans enter the bank");
             Check(p.earned_cards==(map==0?0U:map<3?CardMask(101):CardMask(101)|CardMask(1)),"selected-map cards remain collectible");
             Check(p.lesson_passes==(map?4U:0U)&&p.card_awarded==bool(map)&&p.card_taken==bool(map),"legacy tutorial fields match prior completion");
             Check(p.lesson_best[kFlipendoLesson]==(map?100U:0U)&&p.lesson_points[kFlipendoLesson]==(map?50U:0U),"prior Flipendo lesson is perfect");
@@ -131,11 +131,42 @@ int main(int argc,char** argv){
             Check(PerfectPriorProgress(map)->house_points==p.house_points,"level-selection house values are stable");
         }
         const auto returning=PerfectPriorProgress(4);
-        Check(returning&&returning->completed_maps==15&&returning->earned_cards==15&&returning->banked_beans==153&&
+        Check(returning&&returning->completed_maps==15&&returning->earned_cards==15&&returning->banked_beans==128&&
             returning->house_points[kGryffindor]==210&&returning->lesson_best[kAlohomoraLesson]==100&&
             returning->lesson_best[kWingardiumLesson]==100&&returning->lesson_points[kAlohomoraLesson]==50&&
             returning->lesson_points[kWingardiumLesson]==50,"return map starts after a perfect Charms clear");
-        Check(!PerfectPriorProgress(5)&&!PerfectPriorProgress(std::numeric_limits<unsigned>::max()),"unsupported map fails without shift overflow");
+        const auto grounds=PerfectPriorProgress(5);
+        Check(grounds&&grounds->completed_maps==31&&grounds->earned_cards==127&&grounds->banked_beans==138&&
+            grounds->lesson_best[kWingardiumLesson]==100,"grounds selection banks previous beans after one merchant sale and retains learned spells");
+        Check(!PerfectPriorProgress(30)&&!PerfectPriorProgress(std::numeric_limits<unsigned>::max()),"unsupported map fails without shift overflow");
+        // Rows 14-29 seed level select too; Lumos counts as learned after Lev3_Intro.
+        const auto intro=PerfectPriorProgress(14),lumos15=PerfectPriorProgress(15),last=PerfectPriorProgress(29);
+        Check(intro&&intro->completed_maps==(1U<<14)-1U&&intro->lesson_best[kIncendioLesson]==100&&intro->lesson_best[kLumosLesson]==0&&
+              lumos15&&lumos15->lesson_best[kLumosLesson]==100&&last&&last->completed_maps==(1U<<29)-1U,"rows 14-29 seed level select");
+        Check(!PerfectPriorProgress(static_cast<unsigned>(hpvr::quest::kQuestMaps.size()))&&  // first undeclared id
+              !PerfectPriorProgress(std::numeric_limits<unsigned>::max()),"unsupported map fails without shift overflow");
+        // Declared campaign rows after map 5 start from the map-5 preset and
+        // seed the spells learned on the way (Incendio after Lev2_Inc_A).
+        const auto herbology=PerfectPriorProgress(6),incendio=PerfectPriorProgress(7);
+        Check(herbology&&herbology->completed_maps==63&&herbology->lesson_best[kIncendioLesson]==0&&
+            herbology->banked_beans==grounds->banked_beans&&
+            herbology->earned_cards==(grounds->earned_cards|hpvr::quest::cards::MapCardMask(5U)),  // plus map 5's cards
+            "Lev2_Inc_A selection keeps the grounds preset");
+        Check(incendio->earned_cards==(herbology->earned_cards|hpvr::quest::cards::MapCardMask(6U)),"Lev2_Inc_B selection adds Lev2_Inc_A's cards");
+        Check(incendio&&incendio->completed_maps==127&&incendio->lesson_best[kIncendioLesson]==100&&
+            incendio->lesson_points[kIncendioLesson]==50&&incendio->house_points[kGryffindor]>grounds->house_points[kGryffindor],
+            "Lev2_Inc_B selection seeds the Incendio lesson");
+        // Level select starts Inc_B with a perfect Inc_A's 5 stars,
+        // so its SOMESTARS/ALLSTARS endings are reachable.
+        Check(incendio->carried_stars==5&&herbology->carried_stars==0&&grounds->carried_stars==0,"Lev2_Inc_B selection carries Inc_A's 5 stars");
+        // Lev3_Intro teaches Lumos; entering Lev3_Lumos seeds it.
+        const auto lesson=PerfectPriorProgress(14),lumos=PerfectPriorProgress(15);
+        Check(lesson&&lesson->lesson_best[kLumosLesson]==0&&lesson->lesson_best[kIncendioLesson]==100&&
+            lumos&&lumos->lesson_best[kLumosLesson]==100&&lumos->lesson_points[kLumosLesson]==50&&
+            lumos->house_points[kGryffindor]>lesson->house_points[kGryffindor]&&lumos->completed_maps==(1U<<15)-1U,
+            "Lev3_Lumos selection seeds the Lumos lesson");
+        Check(kIncendioLesson==3&&kIncendioLesson!=kFlipendoLesson&&kIncendioLesson!=kAlohomoraLesson&&
+            kIncendioLesson!=kWingardiumLesson&&kIncendioLesson!=kBroomLesson,"Incendio takes the free lesson slot");
         std::array<unsigned,8> awards{};std::array<unsigned,4> houses{};
         for(unsigned pass=1;pass<=4;++pass){
             Check(RaiseLessonPoints(awards,houses,kFlipendoLesson,LessonPoints(pass),pass)==pass*5U,"new passed round awards its own points");

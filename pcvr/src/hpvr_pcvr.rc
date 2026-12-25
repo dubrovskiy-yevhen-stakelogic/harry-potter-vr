@@ -1,0 +1,5 @@
+#include <winres.h>
+
+// UTF-8 process code page: std::filesystem::path::string() and fopen keep
+// non-ASCII user folders (e.g. Cyrillic names) intact.
+1 RT_MANIFEST "hpvr_pcvr.manifest"

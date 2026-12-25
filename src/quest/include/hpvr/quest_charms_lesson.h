@@ -15,7 +15,39 @@
 
 namespace hpvr::quest::charms {
 
-enum class Spell : unsigned { alohomora, wingardium };
+// Lesson slots follow progress.lesson_best[1 + spell]: Alohomora 1,
+// Wingardium 2, Incendio 3 (campaign::kIncendioLesson), Lumos 4 (campaign::kLumosLesson). Append
+// only.
+enum class Spell : unsigned { alohomora, wingardium, incendio, lumos /* Lev3_Intro */ };
+inline constexpr unsigned kLessonSpellCount = 4;
+// Spells whose SpellLearnTrigger a map must place: Lev_Tut3 teaches the two
+// charms, Lev2_Inc_A (Sprout, H2Sprout0) teaches Incendio, Lev3_Intro
+// (Quirrell) teaches Lumos.
+inline constexpr std::uint32_t kCharmsTrainingLessons = 1U << 0 | 1U << 1, kIncendioLessons = 1U << 2,
+    kLumosLessons = 1U << 3;
+constexpr std::uint32_t RequiredLessons(bool charms_training) { return charms_training ? kCharmsTrainingLessons : kIncendioLessons; }
+inline bool LessonSpell(std::string_view spell_class, Spell* spell) {
+    std::string name(spell_class);
+    for (auto& c : name) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    if (name == "spellaloho") *spell = Spell::alohomora;
+    else if (name == "spelllev") *spell = Spell::wingardium;
+    else if (name == "spellincendio") *spell = Spell::incendio;
+    else if (name == "spelllumas") *spell = Spell::lumos;  // retail spelling
+    else return false;
+    return true;
+}
+// SpellLearnTrigger.TeacherDrawsSpell: spellIncendio -> PlayAnim('Incendio'),
+// spellLumas -> PlayAnim('Lumos'). Returns the folded clip, or "" where the port keeps the
+// teacher's pose (the Lev_Tut3 Alohomora/Wingardium teacher on shipped map 3).
+inline std::string TeacherDemonstrationClip(std::string_view spell_class) {
+    std::string name(spell_class);
+    for (auto& c : name) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return name == "spellincendio" ? "incendio" : name == "spelllumas" ? "lumos" : "";
+}
+constexpr std::string_view LessonPattern(Spell spell) {
+    return spell == Spell::alohomora ? "alohopattern" : spell == Spell::wingardium ? "levpattern" :
+           spell == Spell::lumos ? "lumospattern" : "incendiopattern";
+}
 using Properties = std::vector<wand::Hp1ClassDefaultProperty>;
 
 struct LessonMetadata {
@@ -98,13 +130,9 @@ inline LessonMetadata ParseLesson(const wand::Hp1ActorVisual& actor,
         result.properties = defaults;
         Merge(result.properties, actor.serialized_properties);
         result.spell_class = ReferenceName(result.properties, "Spell");
-        const auto spell = Fold(result.spell_class);
-        if (spell == "spellaloho") result.spell = Spell::alohomora;
-        else if (spell == "spelllev") result.spell = Spell::wingardium;
-        else throw std::runtime_error("Unexpected charms lesson spell");
+        if (!LessonSpell(result.spell_class, &result.spell)) throw std::runtime_error("Unexpected charms lesson spell");
         result.pattern_class = ReferenceName(spell_defaults, "Gesture");
-        const auto expected = result.spell == Spell::alohomora ? "alohopattern" : "levpattern";
-        if (Fold(result.pattern_class) != expected) throw std::runtime_error("Mismatched charms lesson gesture");
+        if (Fold(result.pattern_class) != LessonPattern(result.spell)) throw std::runtime_error("Mismatched charms lesson gesture");
         const auto* teacher = Property(result.properties, "Teacher");
         if (!teacher || !teacher->object_reference_serialized || teacher->object_reference <= 0)
             throw std::runtime_error("Missing charms lesson teacher");
@@ -131,9 +159,13 @@ inline LessonMetadata ParseLesson(const wand::Hp1ActorVisual& actor,
     return result;
 }
 
-inline std::array<LessonMetadata, 2> LoadLessons(const std::filesystem::path& root,
-                                              const wand::Hp1ActorVisualCensus& census) {
-    std::array<LessonMetadata, 2> result;
+// Every spell in `required` must be placed exactly once; other slots stay
+// invalid (error "Lesson not placed").
+inline std::array<LessonMetadata, kLessonSpellCount> LoadLessons(const std::filesystem::path& root,
+                                              const wand::Hp1ActorVisualCensus& census,
+                                              std::uint32_t required = kCharmsTrainingLessons) {
+    std::array<LessonMetadata, kLessonSpellCount> result;
+    for (auto& lesson : result) lesson.error = "Lesson not placed";
     try {
         using namespace detail;
         if (census.status != wand::Hp1ProfileStatus::ok) throw std::runtime_error(census.error);
@@ -144,9 +176,11 @@ inline std::array<LessonMetadata, 2> LoadLessons(const std::filesystem::path& ro
         for (const auto& actor : census.actors) {
             if (Fold(actor.qualified_class_name) != "hpbase.spelllearntrigger") continue;
             const auto spell = ReferenceName(actor.serialized_properties, "Spell");
-            const auto name = Fold(spell);
-            if (name != "spellaloho" && name != "spelllev") continue;
-            const unsigned index = name == "spellaloho" ? 0U : 1U;
+            Spell taught{};
+            if (!LessonSpell(spell, &taught) || static_cast<unsigned>(taught) >= kLessonSpellCount ||
+                !(required & (1U << static_cast<unsigned>(taught)))) continue;
+            const unsigned index = static_cast<unsigned>(taught);
+            if (index >= result.size()) continue;  // Lumos: not a LoadLessons slot
             if (result[index].actor_reference) throw std::runtime_error("Duplicate charms lesson");
             result[index] = ParseLesson(actor, defaults, Class(package, table, spell));
             if (!result[index].valid) throw std::runtime_error(result[index].error);
@@ -154,8 +188,8 @@ inline std::array<LessonMetadata, 2> LoadLessons(const std::filesystem::path& ro
                     return candidate.actor_reference == result[index].teacher_reference;
                 })) throw std::runtime_error("Charms lesson teacher is not in the map");
         }
-        for (const auto& lesson : result)
-            if (!lesson.valid) throw std::runtime_error("Missing charms lesson");
+        for (unsigned index = 0; index < result.size(); ++index)
+            if ((required & (1U << index)) && !result[index].valid) throw std::runtime_error("Missing charms lesson");
     } catch (const std::exception& error) {
         for (auto& lesson : result) { lesson.valid = false; lesson.error = error.what(); }
     }
@@ -184,19 +218,23 @@ struct LessonSession {
     }
 };
 
-inline bool ValidSession(const std::array<LessonMetadata,2>& lessons,const LessonSession& session,
+inline bool ValidSession(const std::array<LessonMetadata,kLessonSpellCount>& lessons,const LessonSession& session,
                          int active_lesson,bool finish_pending) {
-    if(active_lesson< -1||active_lesson>1||session.round>4||session.finished!=session.learned)return false;
+    if(active_lesson< -1||active_lesson>=static_cast<int>(kLessonSpellCount)||session.round>4||session.finished!=session.learned)return false;
     if(!session.started)return active_lesson== -1&&!finish_pending&&!session.finished&&session.round==0&&session.points==0;
     if(session.finished&&session.round==0)return false;
     if(session.round==4&&!session.finished)return false;
     if(active_lesson<0&&(!session.finished||finish_pending))return false;
     if(active_lesson>=0&&session.finished!=finish_pending)return false;
-    const auto& metadata=lessons[static_cast<unsigned>(std::max(0,active_lesson))];
-    if(!metadata.valid)return false;
-    unsigned expected_points=0;
-    for(unsigned round=0;round<session.round;++round)expected_points+=metadata.house_points[round];
-    return session.points==expected_points;
+    const auto matches=[&](const LessonMetadata& metadata){
+        if(!metadata.valid)return false;
+        unsigned expected_points=0;
+        for(unsigned round=0;round<session.round;++round)expected_points+=metadata.house_points[round];
+        return session.points==expected_points;
+    };
+    // A finished lesson has no active slot any more, and maps 6 and 14 teach only
+    // slot 2 (Incendio) and slot 3 (Lumos): any lesson of the map may be the one that ended.
+    return active_lesson>=0?matches(lessons[static_cast<unsigned>(active_lesson)]):std::ranges::any_of(lessons,matches);
 }
 
 } // namespace hpvr::quest::charms

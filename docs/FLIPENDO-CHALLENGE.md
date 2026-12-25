@@ -1,6 +1,6 @@
 # Flipendo Challenge
 
-The alpha includes the original `Lev_Tut1b` challenge after the first Flipendo
+The port includes the original `Lev_Tut1b` challenge after the first Flipendo
 lesson in `Lev_Tut1`. It can also be started through **LEVEL SELECT**.
 
 ## Supported gameplay
@@ -25,25 +25,25 @@ Fireplaces animate, candles use the owned flame/glow textures, and the abyss
 combines dark lighting, height fog and blue particles. Rendering uses bounded
 effects rather than the original engine's particle implementation.
 
-The challenge ends before `Lev_Tut2`; later levels are not included. Gameplay
+The challenge leads on to `Lev_Tut2`, the broomstick lesson. Gameplay
 and cutscene behavior are implemented by this port, not a general UnrealScript VM.
 
 ## Preparation
 
-The matching alpha player kit imports and prepares both maps by default.
+The matching player release imports and prepares all levels by default.
 See [player installation](../tools/release/PLAYER-INSTALL.md).
 
 For source development, build the host tools from the
-[source guide](../SOURCE-KIT-README.md), then validate the owned challenge data:
+[build guide](BUILDING.md), then validate the owned challenge data:
 
 ```powershell
-.\PREPARE-QUEST-CHALLENGE.ps1 -BuildRoot .\build\host `
+.\tools\workspace\PREPARE-QUEST-CHALLENGE.ps1 -BuildRoot .\build\host `
     -DataRoot 'C:\Games\Harry Potter' -Ffmpeg 'C:\Tools\ffmpeg\bin\ffmpeg.exe'
 ```
 
 This reads the owned installation and writes private preparation outputs; it
 does not install or launch either game. Do not distribute generated game data.
 
-A replacement APK alone does not add missing second-map packages or audio to an
-older one-map installation. Use the matching two-map importer. Public updates
+A replacement APK alone does not add missing packages or audio to an older
+installation. Use the installer of the same release. Public updates
 must retain their signing identity; never uninstall to bypass a key mismatch.

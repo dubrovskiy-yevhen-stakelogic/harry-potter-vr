@@ -1,5 +1,7 @@
 #include "hpvr/quest_frontend.h"
+#include "hpvr/quest_level_select_ui.h"
 #include "hpvr/quest_view.h"
+#include "hpvr/quest_voice_spells.h"
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -35,9 +37,26 @@ int main(){
         QuestFrontEnd front;front.assets.star_icon=42;
         for(unsigned count=0;count<=8;++count){
             const auto quads=front.StarPickupQuads(count);
-            Check(quads.size()==3,"star pickup has frame, original icon and count");
+            Check(quads.size()==2&&quads[0].texture==42,"star pickup is StarHudItem's own plaque and the count");
         }
-        Check(front.StarPickupQuads(12).size()==4,"star pickup supports multi-digit counts");
+        Check(front.StarPickupQuads(12).size()==3,"star pickup supports multi-digit counts");
+        // Level HUD elements: retail 640x480 positions, inside the canvas, unique keys.
+        Check(front.LevelHudBakes().empty(),"a row without HUD art bakes none");
+        front.assets.has_key_bar=true;auto& hud=front.assets.hud;
+        hud.has_timer=hud.has_seed=hud.has_catch=hud.has_boss=true;hud.seed_icon=7;hud.hands={1,2,3,4};
+        std::map<std::string,std::vector<FrontQuad>> bakes;
+        for(auto& [key,quads]:front.LevelHudBakes())Check(bakes.emplace(key,std::move(quads)).second,"unique HUD key");
+        Check(bakes.size()==101+83+160+1+4+256+160+100,"every HUD element is baked");
+        for(const auto& [key,quads]:bakes){
+            Check(!quads.empty(),"HUD element has quads");
+            for(const auto& q:quads)Check(q.x>=0&&q.x+q.w<=640&&q.y>=0&&q.w>0,"HUD element stays on the canvas");
+        }
+        Check(bakes.at("timer_bar_0")[1].w==97&&bakes.at("timer_bar_159")[1].w==256&&bakes.at("timer_bar_0")[1].x==376&&
+              bakes.at("timer_bar_0")[1].y==320,"DrawCountdown crops TimerBarFull after its 97-px clock");
+        Check(bakes.at("boss_bar_159")[1].y==316&&bakes.at("catch_target_0")[0].x==128&&bakes.at("catch_target_255")[0].x==383,
+              "boss bar at SizeY-VSize/2-36; the prize slides from xpos-64");
+        Check(bakes.at("seed_count_21").size()==3&&bakes.at("seed_count_21")[0].texture==7&&bakes.at("seed_count_21")[0].x==160,"SeedHudItem at SizeX/4");
+        Check(HudBarPixels(0)==0&&HudBarPixels(.5F)==80&&HudBarPixels(1)==159&&HudBarPixels(2)==159&&HudBarPixels(NAN)==0,"bar fill clamps");
     }
     {
         QuestFrontEnd front;front.screen=FrontScreen::Game;front.selection=2;
@@ -86,7 +105,21 @@ int main(){
         returning.collected_beans={45,0x20000000+500*16,0x30000000+1102};
         Check(WriteProgress(dir,2,&returning)&&ReadProgress(dir,2,&r)&&r.map_id==kHogwartsReturnMapId&&
             r.collected_beans==returning.collected_beans&&r.spent_beans==25,"return book retains purchases, map, chest and triggered card reward IDs");
-        returning.map_id=5;Check(!WriteProgress(dir,2,&returning),"unimplemented map cannot create a save");
+        returning.map_id=kHogwartsGroundsMapId;
+        Check(WriteProgress(dir,2,&returning)&&ReadProgress(dir,2,&r)&&r.map_id==kHogwartsGroundsMapId&&r.collected_beans==returning.collected_beans,
+            "grounds checkpoint retains chest and merchant-created reward identities");
+        // SpawnThingy repeats: per-instance pickup and activation identities.
+        returning.collected_beans={45,0x30000000+1102,0x30000000+1102+0x100000};
+        returning.activated_events={1102,0x30000000+1102+0x100000};
+        Check(WriteProgress(dir,2,&returning)&&ReadProgress(dir,2,&r)&&r.collected_beans==returning.collected_beans&&
+            r.activated_events==returning.activated_events,"grounds checkpoint keeps repeated spawner pickups");
+        returning.activated_events={1102,0x30000000+1102};Check(!WriteProgress(dir,2,&returning),"first spawn is never an activation marker");
+        returning.activated_events={1102};returning.collected_beans={0x30000000+1102+8*0x100000};
+        Check(!WriteProgress(dir,2,&returning),"spawn repeats are bounded");
+        returning.collected_beans={0x30000000+1102};returning.activated_events={0x30000000+1102+0x100000};
+        returning.map_id=1;Check(!WriteProgress(dir,2,&returning),"spawn repeats only on castle reward maps");
+        returning.map_id=kHogwartsGroundsMapId;returning.activated_events.clear();returning.collected_beans={45,0x20000000+500*16,0x30000000+1102};
+        returning.map_id=30;Check(!WriteProgress(dir,2,&returning),"unknown map cannot create a save");
         std::filesystem::remove(dir/"slot3.0.hpvr");std::filesystem::remove(dir/"slot3.1.hpvr");
     }
     Check(!ReadProgress(dir,0,&r),"empty save");
@@ -151,6 +184,15 @@ int main(){
     Check(ReadProgress(dir,0,&r)&&r.page==4,"incomplete temp ignored");
     QuestFrontEnd f;f.saves=dir;f.assets.story.resize(14);f.RefreshSlots();
     Check(f.VoiceAimQuads(0).empty(),"voice hint hidden while disabled");
+    for(const auto spell:kVoiceSpells){
+        const auto words=VoiceSpokenWords(spell);
+        std::size_t letters=3;for(const char c:words)letters+=c!=' ';
+        const auto hint=f.VoiceAimQuads(4,words);
+        Check(hint.size()==letters&&hint.size()<24,"each spell has its own SAY prompt in one bounded batch");
+        for(const auto& quad:hint)Check(quad.x>200&&quad.x+quad.w<440,"the longest spell prompt stays centered");
+        for(unsigned other:{1U,2U,3U,5U,6U,7U})
+            Check(f.VoiceAimQuads(other,words).size()==f.VoiceAimQuads(other).size(),"other prompts are the same for every spell");
+    }
     for(unsigned voice_status:{1U,2U,3U,4U,5U,6U,7U,99U}){
         const auto hint=f.VoiceAimQuads(voice_status);
         Check(!hint.empty()&&hint.size()<24,"voice aim hint remains a single bounded text batch");
@@ -173,7 +215,8 @@ int main(){
     Check(ReadProgress(dir,0,&r)&&r.phase==1&&r.page==14,"story complete durable");
     f.paused=FrontScreen::Story;f.BeginGame();
     Check(f.paused==FrontScreen::Game,"loaded game cannot inherit old book pause state");
-    f.screen=FrontScreen::Main;f.selection=4;click();
+    // Navigation only; progress locks are covered by quest_level_select_tests.
+    f.screen=FrontScreen::Main;f.selection=4;f.level_ui.unlocks.unlock_all=true;click();
     Check(f.screen==FrontScreen::Levels,"level select opens from main menu");
     f.selection=2;click();
     Check(f.screen==FrontScreen::LevelSlots&&f.selected_map==2,"third level selects its stable map ID");
@@ -181,13 +224,23 @@ int main(){
     Check(f.screen==FrontScreen::LevelStart&&f.slot==2&&f.selection==1,"third-level overwrite confirmation defaults to keep save");
     click();Check(f.screen==FrontScreen::LevelSlots,"third-level cancel returns without starting or writing");
     f.selection=3;click();Check(f.screen==FrontScreen::Levels&&f.selection==2,"slot back returns to third level row");
-    f.selection=kPlayableQuestMapCount;click();
-    Check(f.screen==FrontScreen::Main&&f.selection==4,"level-select back is after every supported map");
-    for(unsigned row=0;row<=kPlayableQuestMapCount;++row){
-        f.screen=FrontScreen::Levels;f.selection=row;
+    f.selection=levels::LevelSelectRowCount(f)-1;click();
+    Check(f.screen==FrontScreen::Main&&f.selection==4,"level-select back is after every map of the chapter");
+    for(unsigned page=0;page<levels::LevelSelectPages().size();++page)for(unsigned row=0;row<=levels::LevelSelectPages()[page].maps.size();++row){
+        f.screen=FrontScreen::Levels;f.level_ui.page=page;f.selection=row;
         for(const auto& quad:f.Quads())Check(quad.x>=0&&quad.y>=0&&quad.x+quad.w<=640&&quad.y+quad.h<=480,
                                             "supported-level menu fits existing panel");
     }
+    f.level_ui.unlocks.unlock_all=false;
+    // QUIDDITCH -> BROOMSTICK PRACTICE plays in a slot that is never written.
+    const auto slot=f.slot;const auto kept=f.progress;
+    f.screen=FrontScreen::Main;f.selection=2;click();
+    Check(f.screen==FrontScreen::Quidditch,"QUIDDITCH opens its page");
+    f.practice_unlocked=false;f.selection=0;click();Check(f.screen!=FrontScreen::Game,"locked practice does not start");
+    f.screen=FrontScreen::Quidditch;f.practice_unlocked=true;f.selection=0;
+    Check(click()==FrontAction::StartBroomPractice,"unlocked practice starts");
+    f.slot=kPracticeSlot;f.progress.map_id=2;Check(f.Save()&&!std::filesystem::exists(dir/"slot4.0.hpvr"),"the practice slot reports success and writes nothing");
+    f.slot=slot;f.progress=kept;
     const auto blocked=dir/"not-a-directory";
     {std::ofstream block(blocked);block<<"occupied";}
     f.saves=blocked;f.BeginStory(6);f.progress.page=6;f.progress.phase=0;

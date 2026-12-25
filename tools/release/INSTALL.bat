@@ -1,7 +1,8 @@
 @echo off
 setlocal
 if not "%~1"=="" goto run
-echo Harry Potter VR installer - your own US PC game is required.
+echo Harry Potter VR installer for Quest - your own US PC game is required.
+echo To play on the PC with SteamVR, Link or Virtual Desktop, run INSTALL-PCVR.bat instead.
 echo Original PC files remain read-only. No game is launched automatically.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\INSTALL-HPVR.ps1" -PromptForGamePath
 goto done

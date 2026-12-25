@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 
 namespace hpvr::quest::grid_motion {
 using Vec = std::array<float,3>;
@@ -12,7 +13,14 @@ struct Bounds { Vec minimum{},maximum{}; };
 struct State {
     float vertical_velocity=0,retirement_y=0;
     bool initialized=false,grounded=false,dynamic_support=false,finish_pending=false,retired=false;
+    std::array<float,2> stuck{};  // scene x/z heading of a push that moved nothing ({}: none)
+    // Leaning on a block that cannot go that way is leaning on a wall: Harry climbs it instead of pushing for ever.
+    bool StuckAgainst(float x,float z)const{return stuck[0]*x+stuck[1]*z>.7F*std::hypot(x,z)&&(x!=0||z!=0);}
 };
+inline void NoteStuck(State& state,bool blocked,const Vec& moved,const Vec& wanted){
+    if(std::hypot(moved[0],moved[2])>.0005F)state.stuck={};
+    else if(const float length=std::hypot(wanted[0],wanted[2]);blocked&&length>1e-6F)state.stuck={wanted[0]/length,wanted[2]/length};
+}
 inline bool RestoredCompletionPending(bool completed,const Vec& offset,const Vec& target){
     return !completed&&(std::hypot(target[0]-offset[0],target[2]-offset[2])>.001F||
         std::abs(offset[0])>.001F||std::abs(offset[1])>.001F||std::abs(offset[2])>.001F);
@@ -30,6 +38,13 @@ inline Vec Cross(const Vec& a,const Vec& b){return {a[1]*b[2]-a[2]*b[1],a[2]*b[0
 inline Bounds Translate(Bounds box,const Vec& offset){box.minimum=Add(box.minimum,offset);box.maximum=Add(box.maximum,offset);return box;}
 inline Vec Yaw(const Vec& p,float yaw){
     const float c=std::cos(yaw),s=std::sin(yaw);return {c*p[0]+s*p[2],p[1],-s*p[0]+c*p[2]};
+}
+// The scene is turned by the start yaw while grid brushes stay on the Unreal axes. An off-axis start
+// (maps 3, 17, 18, 28) would fatten the block's box into its walls and floor lips, so it is swept in
+// the Unreal frame; an axis-aligned start needs no turn (0).
+inline float FrameYaw(float player_yaw){
+    constexpr float quarter=1.57079632679F;
+    return std::abs(std::remainder(player_yaw,quarter))<1e-4F?0.0F:player_yaw;
 }
 inline Bounds WorldBounds(const Bounds& box,float yaw){
     Bounds result{Yaw(box.minimum,yaw),Yaw(box.minimum,yaw)};
@@ -76,11 +91,15 @@ bool SweepTriangle(const Bounds& box,const Vec& move,const Triangle& triangle,fl
     if(leave<=1e-6F||enter>1||leave<0)return false;
     *fraction=std::max(0.0F,enter);return true;
 }
+// trailing_free (single-axis moves only): a triangle wholly behind the box centre along the move
+// is one the box leaves, even if it is embedded in it, so it does not stop the move.
 template<class Triangles>
-Hit Sweep(const Triangles& triangles,const Bounds& box,const Vec& move,std::size_t skip_first,std::size_t skip_count,bool support_only=false,float frame_yaw=0){
+Hit Sweep(const Triangles& triangles,const Bounds& box,const Vec& move,std::size_t skip_first,std::size_t skip_count,bool support_only=false,float frame_yaw=0,bool trailing_free=false){
     Hit result;
     const auto world_box=WorldBounds(box,frame_yaw);
     const auto world_move=Yaw(move,frame_yaw);
+    const float move_length=std::sqrt(Dot(move,move));
+    const auto centre=Scale(Add(box.minimum,box.maximum),.5F);
     for(std::size_t i=0;i<triangles.size();++i){
         if(i>=skip_first&&i-skip_first<skip_count)continue;
         if(support_only&&std::abs(triangles[i].normal[1])<.55F)continue;
@@ -99,15 +118,28 @@ Hit Sweep(const Triangles& triangles,const Bounds& box,const Vec& move,std::size
             local.minimum=local.maximum=local.vertices[0];
             for(const auto& p:local.vertices)for(unsigned a=0;a<3;++a){local.minimum[a]=std::min(local.minimum[a],p[a]);local.maximum[a]=std::max(local.maximum[a],p[a]);}
             hit=SweepTriangle(box,move,local,&fraction);
+            if(hit&&trailing_free&&move_length>0){
+                float ahead=-std::numeric_limits<float>::infinity();
+                for(const auto& p:local.vertices)ahead=std::max(ahead,Dot(Sub(p,centre),move)/move_length);
+                if(ahead<=0)hit=false;
+            }
+        }
+        if(hit&&trailing_free&&frame_yaw==0&&move_length>0){
+            float ahead=-std::numeric_limits<float>::infinity();
+            for(const auto& p:triangles[i].vertices)ahead=std::max(ahead,Dot(Sub(p,centre),move)/move_length);
+            if(ahead<=0)hit=false;
         }
         if(hit&&(!result.found||fraction<result.fraction))result={fraction,i,true};
     }
     return result;
 }
+// Lev3_Dungeon blocks sit 16 uu deep in grooves; a lip that high (0.32 m) is crossed.
+inline constexpr float kDungeonLipMeters=.34F;
 struct StepResult { Vec offset{}; bool blocked=false,left_support=false,landed=false; };
 template<class Triangles>
 StepResult Advance(State& state,const Bounds& box,const Vec& horizontal,float seconds,const Triangles& triangles,
-                   std::size_t static_count,std::size_t skip_first,std::size_t skip_count,float recovery_height=0,float frame_yaw=0){
+                   std::size_t static_count,std::size_t skip_first,std::size_t skip_count,float recovery_height=0,float frame_yaw=0,
+                   float lip_height=0){
     StepResult result;
     if(!std::isfinite(seconds)||seconds<=0)return result;
     if(state.retired)return result;
@@ -135,13 +167,31 @@ StepResult Advance(State& state,const Bounds& box,const Vec& horizontal,float se
     }
     if(box.minimum[1]<=state.retirement_y){state.retired=true;state.grounded=false;state.vertical_velocity=0;return result;}
     if(moving){
-        const auto hit=Sweep(triangles,box,horizontal,skip_first,skip_count,false,frame_yaw);
+        const bool lips=lip_height>0;
+        const auto hit=Sweep(triangles,box,horizontal,skip_first,skip_count,false,frame_yaw,lips);
         result.offset=Scale(horizontal,hit.found?hit.fraction:1.0F);result.blocked=hit.found&&hit.fraction<1;
+        // lip_height (Lev3_Dungeon): a retail GridMover is a brush mover that keeps its height,
+        // so the 16 uu grooves its blocks sit in never stop it. A grounded block is lifted by the least
+        // height (at most lip_height) that lets it go further; it then rests on, or falls back from, the lip.
+        if(result.blocked&&lips&&state.grounded){
+            const auto up=Sweep(triangles,box,{0,lip_height,0},skip_first,skip_count,false,frame_yaw,true);
+            const float most=lip_height*(up.found?up.fraction:1.0F);
+            const auto reach=[&](float rise){
+                const auto over=Sweep(triangles,Translate(box,{0,rise,0}),horizontal,skip_first,skip_count,false,frame_yaw,true);
+                return over.found?over.fraction:1.0F;
+            };
+            if(most>.001F&&reach(most)>hit.fraction+1e-3F){
+                float low=0,high=most;
+                for(int i=0;i<6;++i){const float mid=(low+high)*.5F;(reach(mid)>hit.fraction+1e-3F?high:low)=mid;}
+                const float fraction=reach(high);
+                result.offset=Add(Scale(horizontal,fraction),{0,high,0});result.blocked=fraction<1;
+            }
+        }
     }
     const auto shifted=Translate(box,result.offset);
     const auto support=Sweep(triangles,shifted,{0,-.012F,0},skip_first,skip_count,true,frame_yaw);
     if(support.found&&std::abs(triangles[support.triangle].normal[1])>=.55F){
-        result.offset[1]=-.012F*support.fraction;result.landed=!state.grounded;
+        result.offset[1]-=.012F*support.fraction;result.landed=!state.grounded;
         state.grounded=true;state.vertical_velocity=0;state.dynamic_support=support.triangle>=static_count;return result;
     }
     result.left_support=state.grounded||moving;state.grounded=false;state.dynamic_support=false;
@@ -159,5 +209,19 @@ StepResult Advance(State& state,const Bounds& box,const Vec& horizontal,float se
         state.retired=true;state.grounded=false;state.vertical_velocity=0;
     }
     return result;
+}
+// The way a capsule in front of a sliding block has to go to stay clear of it (nullopt: the block misses him).
+// body is the capsule centre in the frame of the box.
+inline std::optional<Vec> Shove(const Bounds& box,const Vec& offset,const Vec& body,float radius,float half_height){
+    const unsigned axis=std::abs(offset[0])>=std::abs(offset[2])?0:2,side=2-axis;
+    if(std::abs(offset[axis])<1e-6F)return std::nullopt;
+    const auto next=Translate(box,offset);
+    if(body[1]-half_height>next.maximum[1]-.02F||body[1]+half_height<next.minimum[1])return std::nullopt;  // on top or below
+    if(body[side]<=next.minimum[side]-radius+.01F||body[side]>=next.maximum[side]+radius-.01F)return std::nullopt;
+    const float ahead=offset[axis]>0?1.F:-1.F,centre=(next.minimum[axis]+next.maximum[axis])*.5F;
+    if((body[axis]-centre)*ahead<=0)return std::nullopt;  // he stands behind it
+    const float clear=(ahead>0?next.maximum[axis]:next.minimum[axis])+ahead*(radius+.003F);
+    if((clear-body[axis])*ahead<=0)return std::nullopt;
+    Vec push{};push[axis]=clear-body[axis];return push;
 }
 } // namespace hpvr::quest::grid_motion

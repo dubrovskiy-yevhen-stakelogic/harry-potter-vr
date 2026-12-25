@@ -2,6 +2,7 @@ package io.github.hpvr.quest;
 
 import android.Manifest;
 import android.app.NativeActivity;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.util.Log;
@@ -33,8 +34,11 @@ public final class HPVRActivity extends NativeActivity {
         }
         return bytes.toByteArray();
     }
+    private boolean setupOpened;
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (openSetup()) return;
         // Small licensed model, independent of game preparation and VR rendering.
         new Thread(() -> {
             try {
@@ -78,6 +82,22 @@ public final class HPVRActivity extends NativeActivity {
                 Log.i("HPVR.Quest", "[hpvr.quest.voice] model=READY engine=SHERPA_ONNX_1_13_7 network=NONE recording_files=NONE");
             } catch (Exception error) { Log.e("HPVR.Quest", "Voice model unavailable", error); }
         }, "HPVR-Voice-Model").start();
+    }
+    /** Without prepared game data the normal setup window opens instead of the VR view. */
+    private boolean openSetup() {
+        try {
+            File external = getExternalFilesDir(null);
+            if (external == null || !new GameFiles(external).needsSetup()) return false;
+        } catch (java.io.IOException unreadable) { return false; }
+        setupOpened = true;
+        startActivity(new Intent(this, SetupActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        finish();
+        return true;
+    }
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        // The next start gets a fresh process; the setup window has its own.
+        if (setupOpened) System.exit(0);
     }
     public String getVoiceModelPath() { return voiceModelPath; }
     public boolean isVoicePermissionGranted() {

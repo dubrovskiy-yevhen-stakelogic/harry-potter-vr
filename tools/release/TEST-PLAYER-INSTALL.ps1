@@ -33,6 +33,58 @@ Assert-HpvrTest (Test-HpvrWithin 'C:\one\two' 'C:\') 'Root containment boundary'
 Assert-HpvrTest ((Get-HpvrRelative (Join-Path $owned 'Maps\test.unr') $owned) -eq 'Maps/test.unr') 'Relative path normalized'
 Assert-HpvrReject { Get-HpvrRelative $fixture $owned } 'Relative escape rejected'
 Assert-HpvrReject { Get-HpvrRelative $owned $owned } 'Root not a file'
+# A pasted or dropped folder comes with quotes.
+foreach ($typed in @('C:\Program Files\HP', '"C:\Program Files\HP"', ' "C:\Program Files\HP" ')) {
+    Assert-HpvrTest ((Get-HpvrFullPath (Get-HpvrTypedPath $typed)) -eq 'C:\Program Files\HP') "Typed game folder accepted: $typed"
+}
+Assert-HpvrTest ((Get-HpvrTypedPath $null) -eq '' -and (Get-HpvrTypedPath '""') -eq '') 'An empty answer stays empty'
+# Cloud folders are reparse points without a link target; everything else that redirects is refused.
+$cloudItem = [pscustomobject]@{ Attributes = [IO.FileAttributes]'Directory, ReparsePoint'; LinkType = $null; FullName = 'X:\OneDrive' }
+& {
+    $script:reparseTag = ''
+    function Get-HpvrReparseTag([string]$Path) { $script:reparseTag }
+    foreach ($tag in @('9000001a', '9000701a', '9000f01a', '80000021')) {
+        $script:reparseTag = $tag
+        Assert-HpvrTest (-not (Test-HpvrLink $cloudItem)) "Cloud folder $tag accepted"
+    }
+    foreach ($tag in @('a000000c', 'a0000003', 'a000001d', '9000001b', '')) {
+        $script:reparseTag = $tag
+        Assert-HpvrTest (Test-HpvrLink $cloudItem) "Reparse point [$tag] refused"
+    }
+    $script:reparseTag = '9000701a'
+    foreach ($type in @('Junction', 'SymbolicLink')) {
+        Assert-HpvrTest (Test-HpvrLink ([pscustomobject]@{ Attributes = $cloudItem.Attributes; LinkType = $type; FullName = 'X:\link' })) "$type refused"
+    }
+}
+New-Item -ItemType Junction -Path (Join-Path $fixture 'junction') -Target $owned | Out-Null
+Assert-HpvrReject { Assert-HpvrNoLinks (Join-Path $fixture 'junction\system') } 'A real junction in the path is refused'
+Assert-HpvrTest ((Get-HpvrReparseTag (Join-Path $fixture 'junction')) -eq 'a0000003') 'Windows reports the tag of a real junction'
+# The signing key is compared before the long preparation. The APK is synthetic: one version 2 signer with a tiny certificate.
+function New-HpvrSignedFixture([string]$Path, [byte[]]$Certificate, [uint32]$SchemeId = 0x7109871a) {
+    $pack = { param([byte[]]$Data) [byte[]]([BitConverter]::GetBytes([uint32]$Data.Length) + $Data) }
+    $signedData = [byte[]]((& $pack ([byte[]](9, 9, 9))) + (& $pack (& $pack $Certificate)))
+    $value = & $pack (& $pack (& $pack $signedData))
+    $other = [byte[]]([BitConverter]::GetBytes([long]6) + [byte[]](1, 0, 0, 0, 5, 5))
+    $pairs = [byte[]]($other + [BitConverter]::GetBytes([long]($value.Length + 4)) + [BitConverter]::GetBytes($SchemeId) + $value)
+    $size = [BitConverter]::GetBytes([long]($pairs.Length + 24))
+    $block = [byte[]]($size + $pairs + $size + [Text.Encoding]::ASCII.GetBytes('APK Sig Block 42'))
+    $end = [byte[]](@(0x50, 0x4b, 5, 6) + @(0) * 12 + [BitConverter]::GetBytes([uint32](10 + $block.Length)) + @(0, 0))
+    [IO.File]::WriteAllBytes($Path, [byte[]]((New-Object byte[] 10) + $block + $end))
+}
+$signedApk = Join-Path $fixture 'signed.apk'
+foreach ($scheme in @([uint32]0x7109871a, [Convert]::ToUInt32('f05368c0', 16))) {
+    New-HpvrSignedFixture $signedApk ([byte[]](1, 200, 255)) $scheme
+    # Java: ((1*31+1)*31-56)*31-1
+    Assert-HpvrTest ((Get-HpvrApkSignerCode $signedApk) -eq '{0:x}' -f (((1 * 31 + 1) * 31 - 56) * 31 - 1)) 'Signing certificate read from the APK'
+}
+$installedDump = "    signatures=PackageSignatures{7990c5f version:3, signatures:[$(Get-HpvrApkSignerCode $signedApk)], past signatures:[]}"
+Assert-HpvrSameSigner $signedApk $installedDump
+Assert-HpvrSameSigner $signedApk 'Unable to find package: io.github.hpvr.quest'
+Assert-HpvrTest $true 'The same key and a first installation are accepted'
+Assert-HpvrReject { Assert-HpvrSameSigner $signedApk $installedDump.Replace('version:3, signatures:[', 'version:3, signatures:[1') } 'Another signing key is refused before the preparation'
+[IO.File]::WriteAllBytes($signedApk, (New-Object byte[] 400))
+Assert-HpvrSameSigner $signedApk $installedDump
+Assert-HpvrTest $true 'An unreadable signing block leaves the decision to Android'
 foreach ($path in @('../evil', 'one/../evil', '/absolute', 'C:/absolute', 'one//two', 'one/./two', 'one\two', "one/evil'file", 'one/file ', 'one/file.', 'one/evil:stream', 'one/$x')) {
     Assert-HpvrReject { Assert-HpvrSafeRelative $path } ('Invalid name ' + $path)
 }
@@ -42,8 +94,8 @@ foreach ($path in @('system/HarryPotter.u', 'Cache/Audio/voice.0123abcd.s16', 't
 }
 [IO.File]::WriteAllBytes((Join-Path $owned 'system\test.u'), [byte[]](1,2,3))
 [IO.File]::WriteAllBytes((Join-Path $owned 'Maps\Lev_Tut1.unr'), [byte[]](1,2,3))
-$demoMaps=@(Get-HpvrMapInputs $owned)
-Assert-HpvrTest ($demoMaps.Count -eq 1 -and $demoMaps[0].Relative -eq 'Maps/Lev_Tut1.unr') 'Released default imports only map zero'
+$defaultMaps=@(Get-HpvrMapInputs $owned)
+Assert-HpvrTest ($defaultMaps.Count -eq 1 -and $defaultMaps[0].Relative -eq 'Maps/Lev_Tut1.unr') 'Released default imports only map zero'
 Assert-HpvrReject { Get-HpvrMapInputs $owned $true } 'Requested missing challenge map rejected'
 [IO.File]::WriteAllBytes((Join-Path $owned 'Maps\Lev_Tut1b.unr'), [byte[]](4,5,6))
 $challengeMaps=@(Get-HpvrMapInputs $owned $true)
@@ -86,14 +138,14 @@ $short = Join-Path $fixture 'short.s16'
 Assert-HpvrReject { Assert-HpvrPcm $short 1 } 'Truncated PCM rejected'
 
 $entries = @()
-foreach ($name in @('HPVR-Quest-Demo.apk', 'tools/hpvr_hp1_package_graph.exe', 'tools/hpvr_hp1_sound_probe.exe',
+foreach ($name in @('HPVR-Quest.apk', 'tools/hpvr_hp1_package_graph.exe', 'tools/hpvr_hp1_sound_probe.exe',
         'tools/hpvr_quest_frontend_probe.exe', 'tools/hpvr_quest_intro_probe.exe')) {
     $file = Join-Path $kit $name
     [IO.File]::WriteAllBytes($file, [byte[]](10,20,30,40))
     $entries += [pscustomobject]@{ path = $name; sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
 }
 $manifestPath = Join-Path $kit 'release-manifest.json'
-$manifest = [pscustomobject]@{ schema = 1; packageName = 'io.github.hpvr.quest'; apk = 'HPVR-Quest-Demo.apk'; files = $entries }
+$manifest = [pscustomobject]@{ schema = 1; packageName = 'io.github.hpvr.quest'; apk = 'HPVR-Quest.apk'; files = $entries }
 function Write-FixtureManifest($Object) { $Object | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding UTF8 }
 Write-FixtureManifest $manifest
 $verified = Read-HpvrReleaseManifest $kit
@@ -102,13 +154,13 @@ $legacyMaps = @(Get-HpvrReleaseMapIds $verified)
 Assert-HpvrTest ($legacyMaps.Count -eq 1 -and $legacyMaps[0] -eq 0) 'Missing map metadata preserves the one-map release contract'
 $explicitMaps = @(Get-HpvrReleaseMapIds $verified -IncludeChallenge)
 Assert-HpvrTest ($explicitMaps.Count -eq 2 -and $explicitMaps[1] -eq 1) 'Explicit challenge option remains compatible with old manifests'
-$alpha = [pscustomobject]@{ schema=1; packageName='io.github.hpvr.quest'; apk='HPVR-Quest-Demo.apk'; versionName='0.1.1-alpha'; versionCode=54; mapIds=@(0,1); files=$entries }
+$alpha = [pscustomobject]@{ schema=1; packageName='io.github.hpvr.quest'; apk='HPVR-Quest.apk'; versionName='0.1.1-alpha'; versionCode=54; mapIds=@(0,1); files=$entries }
 Write-FixtureManifest $alpha
 $verifiedAlpha = Read-HpvrReleaseManifest $kit
 $alphaMaps = @(Get-HpvrReleaseMapIds $verifiedAlpha)
 Assert-HpvrTest ($alphaMaps.Count -eq 2 -and $alphaMaps[0] -eq 0 -and $alphaMaps[1] -eq 1) 'Two-map alpha selects both maps without a CLI switch'
 Assert-HpvrTest (@(Get-HpvrReleaseMapIds $verifiedAlpha -IncludeChallenge).Count -eq 2) 'Explicit challenge option does not duplicate declared maps'
-$broomRelease = [pscustomobject]@{ schema=1; packageName='io.github.hpvr.quest'; apk='HPVR-Quest-Demo.apk'; versionName='0.1.2-alpha'; versionCode=57; mapIds=@(0,1,2); files=$entries }
+$broomRelease = [pscustomobject]@{ schema=1; packageName='io.github.hpvr.quest'; apk='HPVR-Quest.apk'; versionName='0.1.2-alpha'; versionCode=57; mapIds=@(0,1,2); files=$entries }
 Write-FixtureManifest $broomRelease
 $verifiedBroom = Read-HpvrReleaseManifest $kit
 $broomMapIds = @(Get-HpvrReleaseMapIds $verifiedBroom)
@@ -124,6 +176,23 @@ Assert-HpvrReject { Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=85;mapI
 foreach ($badMaps in @(@(0,1,1), @(0,2,1), @(0,1,3), @(0,1,2,3))) {
     Assert-HpvrReject { Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=57;mapIds=$badMaps}) } 'Three-map release rejects duplicate, reordered, or unsupported maps'
 }
+# Table-driven contract: Hogwarts Grounds (5) from versionCode 88, the rest of the
+# campaign (6-29) from HpvrCampaignMinVersionCode, nothing past map 29.
+$mapTable = @(Get-HpvrReleaseMapTable)
+Assert-HpvrTest ($mapTable.Count -eq 30 -and $mapTable[5].Package -eq 'Maps/Lev2_HogFront.unr' -and $mapTable[13].Package -eq 'Maps/Lev2_Quid1.unr' -and $mapTable[29].Package -eq 'Maps/Snapes_Office.unr') 'Installer map table lists maps 0-29 in campaign order'
+for ($id = 0; $id -lt $mapTable.Count; ++$id) { Assert-HpvrTest ($mapTable[$id].Id -eq $id) "Installer map table row $id is in id order" }
+$gameMaps = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../src/quest/include/hpvr/quest_maps.h') -Raw), '(?m)^\s*\{k?[A-Za-z0-9]+,"(Maps/[^"]+\.unr)","') | ForEach-Object { $_.Groups[1].Value })
+Assert-HpvrTest (($gameMaps -join '|') -ceq (@($mapTable | ForEach-Object { $_.Package }) -join '|')) 'Installer and game list the same map files in the same order'
+Assert-HpvrTest (@($mapTable | Where-Object { $_.Id -ge 6 -and $_.MinVersionCode -ne $script:HpvrCampaignMinVersionCode }).Count -eq 0 -and $script:HpvrCampaignMinVersionCode -eq 100) 'Maps 6-29 share one minimum versionCode'
+Assert-HpvrTest ((@(Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=88;mapIds=@(0,1,2,3,4,5)})) -join ',') -eq '0,1,2,3,4,5') 'Version 88 declares Hogwarts Grounds'
+Assert-HpvrReject { Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=87;mapIds=@(0,1,2,3,4,5)}) } 'Older APK cannot claim Hogwarts Grounds'
+$campaignCode = $script:HpvrCampaignMinVersionCode
+Assert-HpvrTest ((@(Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=$campaignCode;mapIds=@(0..29)})) -join ',') -eq (@(0..29) -join ',')) 'Full campaign release selects maps 0-29'
+Assert-HpvrReject { Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=($campaignCode - 1);mapIds=@(0..29)}) } 'An older APK cannot claim maps 6-29'
+Assert-HpvrReject { Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=88;mapIds=@(0..6)}) } 'Version 88 cannot claim Lev2_Inc_A'
+Assert-HpvrReject { Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=999;mapIds=@(0..30)}) } 'Map 30 is outside the installer contract'
+Assert-HpvrReject { Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=999;mapIds=@(0,1,2,3,4,5,7)}) } 'Campaign maps cannot skip Lev2_Inc_A'
+Assert-HpvrTest ((@(Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=$campaignCode;mapIds=@(0..7)})) -join ',') -eq (@(0..7) -join ',')) 'A shorter consecutive prefix is still accepted'
 $alpha.mapIds = @(0)
 $alpha.versionCode = 37
 Write-FixtureManifest $alpha
@@ -167,7 +236,7 @@ $manifest.packageName = 'io.github.hpvr.quest'
 $manifest.apk = '../evil.apk'
 Write-FixtureManifest $manifest
 Assert-HpvrReject { Read-HpvrReleaseManifest $kit } 'Escaping APK name rejected'
-$manifest.apk = 'HPVR-Quest-Demo.apk'
+$manifest.apk = 'HPVR-Quest.apk'
 $manifest.files = @($entries[0..3])
 Write-FixtureManifest $manifest
 Assert-HpvrReject { Read-HpvrReleaseManifest $kit } 'Unverified helper rejected'
@@ -176,8 +245,45 @@ Write-FixtureManifest $manifest
 Assert-HpvrReject { Read-HpvrReleaseManifest $kit } 'Duplicate manifest entry rejected'
 $manifest.files = $entries
 Write-FixtureManifest $manifest
-[IO.File]::WriteAllBytes((Join-Path $kit 'HPVR-Quest-Demo.apk'), [byte[]](99))
+[IO.File]::WriteAllBytes((Join-Path $kit 'HPVR-Quest.apk'), [byte[]](99))
 Assert-HpvrReject { Read-HpvrReleaseManifest $kit } 'Modified APK rejected'
+# PCVR-only release: io.github.hpvr.pcvr declares a hashed executable instead of an APK.
+$pcvrExe = Join-Path $kit 'HarryPotterVR.exe'
+[IO.File]::WriteAllBytes($pcvrExe, [byte[]](77,90,1,2))
+$pcvrEntries = @($entries | Where-Object { $_.path -ne 'HPVR-Quest.apk' }) +
+    @([pscustomobject]@{ path = 'HarryPotterVR.exe'; sha256 = (Get-FileHash -LiteralPath $pcvrExe -Algorithm SHA256).Hash })
+$pcvrManifest = [pscustomobject]@{ schema = 1; packageName = 'io.github.hpvr.pcvr'; executable = 'HarryPotterVR.exe'; files = $pcvrEntries }
+Write-FixtureManifest $pcvrManifest
+Assert-HpvrTest ((Read-HpvrReleaseManifest $kit).packageName -eq 'io.github.hpvr.pcvr') 'PCVR release with hashed executable accepted'
+$pcvrManifest.executable = '../evil.exe'
+Write-FixtureManifest $pcvrManifest
+Assert-HpvrReject { Read-HpvrReleaseManifest $kit } 'Escaping PCVR executable name rejected'
+$pcvrManifest.executable = 'HarryPotterVR.exe'
+$pcvrManifest.files = @($pcvrEntries | Where-Object { $_.path -ne 'HarryPotterVR.exe' })
+Write-FixtureManifest $pcvrManifest
+Assert-HpvrReject { Read-HpvrReleaseManifest $kit } 'Unverified PCVR executable rejected'
+Write-FixtureManifest ([pscustomobject]@{ schema = 1; packageName = 'io.github.hpvr.pcvr'; apk = 'HPVR-Quest.apk'; files = $entries })
+Assert-HpvrReject { Read-HpvrReleaseManifest $kit } 'PCVR release without executable rejected'
+# One release with both platforms: the Quest APK plus a hashed executable under pcvr/.
+foreach ($entry in $entries) { [IO.File]::WriteAllBytes((Join-Path $kit $entry.path), [byte[]](10,20,30,40)) }
+New-Item -ItemType Directory -Path (Join-Path $kit 'pcvr') -Force | Out-Null
+$bothExe = Join-Path $kit 'pcvr/HarryPotterVR.exe'
+[IO.File]::WriteAllBytes($bothExe, [byte[]](77,90,3,4))
+$bothEntry = [pscustomobject]@{ path = 'pcvr/HarryPotterVR.exe'; sha256 = (Get-FileHash -LiteralPath $bothExe -Algorithm SHA256).Hash }
+$both = [pscustomobject]@{ schema = 1; packageName = 'io.github.hpvr.quest'; apk = 'HPVR-Quest.apk'; executable = 'pcvr/HarryPotterVR.exe'; files = @($entries) + @($bothEntry) }
+Write-FixtureManifest $both
+Assert-HpvrTest ((Read-HpvrReleaseManifest $kit).executable -eq 'pcvr/HarryPotterVR.exe') 'One release may hold the Quest APK and the PC VR build'
+$both.files = $entries
+Write-FixtureManifest $both
+Assert-HpvrReject { Read-HpvrReleaseManifest $kit } 'Combined release with an unverified PC VR executable rejected'
+foreach ($bad in @('../pcvr/HarryPotterVR.exe', 'pcvr/../evil.exe', 'other/HarryPotterVR.exe', 'pcvr/run.bat')) {
+    $both.executable = $bad
+    Write-FixtureManifest $both
+    Assert-HpvrReject { Read-HpvrReleaseManifest $kit } "Combined release executable rejected: $bad"
+}
+Remove-Item -LiteralPath $bothExe -Force
+Remove-Item -LiteralPath $pcvrExe -Force
+Write-FixtureManifest $manifest
 Assert-HpvrReject { Get-HpvrTool (Join-Path $fixture 'no-adb.exe') 'adb.exe' @() } 'Missing explicit tool rejected'
 
 # Exercise the map-selection/closure plumbing without executing any native tool.
@@ -191,6 +297,8 @@ foreach($relative in @(
     New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($file)) -Force | Out-Null
     [IO.File]::WriteAllBytes($file,[byte[]](1,2,3))
 }
+# One worker runs every job in order through Invoke-HpvrChecked, which the mocks below replace.
+$script:HpvrWorkers = 1
 $script:graphCalls=[Collections.Generic.List[string]]::new()
 $script:graphMode='valid'
 function Invoke-HpvrChecked([string]$Executable,[string[]]$Arguments,[string]$Label){
@@ -200,6 +308,8 @@ function Invoke-HpvrChecked([string]$Executable,[string[]]$Arguments,[string]$La
     if($script:graphMode -eq 'truncated'){return}
     "package=HPBase kind=data path=$(Join-Path $owned 'system/HPBase.u') version=69 direct_dependencies=0 native_companion=0"
     "package=HarryPotter kind=data path=$(Join-Path $owned 'system/HarryPotter.u') version=69 direct_dependencies=1 native_companion=0"
+    if($script:graphMode -eq 'blank'){"package=Harry Potter kind=data path=$(Join-Path $owned 'system/Harry Potter.u') version=76 direct_dependencies=2 native_companion=0"}
+    if($script:graphMode -eq 'garbled'){"package=Broken kind=data path=$(Join-Path $owned 'system/HPBase.u') version=x"}
 }
 $closure=Get-HpvrDependencySet $owned 'synthetic-graph.exe'
 Assert-HpvrTest ($script:graphCalls.Count -eq 1 -and $closure.Inputs.Relative -notcontains 'Maps/Lev_Tut1b.unr') 'Default dependency scan excludes challenge'
@@ -219,6 +329,13 @@ Assert-HpvrTest ($script:graphCalls.Count -eq 2 -and $closure.Inputs.Relative -c
 foreach($relative in @('Sounds/Menu_sfx.uax','Sounds/Hub1_sfx.uax')) {
     Assert-HpvrTest (@($closure.Inputs | Where-Object {$_.Relative -ceq $relative -and $_.Source -eq (Join-Path $owned $relative)}).Count -eq 1) ("Alpha manifest closure includes exactly one owned $relative")
 }
+# A package name with a blank (Textures/Harry Potter.utx, imported by Lev2_HogFront) is staged.
+$script:graphMode='blank'
+[IO.File]::WriteAllBytes((Join-Path $owned 'system/Harry Potter.u'),[byte[]](1,2,3))
+$closure=Get-HpvrDependencySet $owned 'synthetic-graph.exe'
+Assert-HpvrTest (@($closure.Inputs | Where-Object {$_.Relative -ceq 'system/Harry Potter.u'}).Count -eq 1) 'A dependency whose package name has a blank is staged'
+$script:graphMode='garbled'
+Assert-HpvrReject {Get-HpvrDependencySet $owned 'synthetic-graph.exe'} 'An unparsable data-package line fails closed'
 $script:graphMode='escape'
 Assert-HpvrReject {Get-HpvrDependencySet $owned 'synthetic-graph.exe' $true} 'Graph cannot smuggle an external package'
 $script:graphMode='truncated'
@@ -241,12 +358,42 @@ $script:graphCalls.Clear()
 $closure=Get-HpvrDependencySet $owned 'synthetic-graph.exe' $true $true $true $true
 Assert-HpvrTest ($script:graphCalls.Count -eq 5 -and $closure.Inputs.Relative -contains 'Maps/Lev_Tut3b.unr') 'Five-map release includes return-map dependency closure'
 Assert-HpvrTest (@($closure.Inputs | Where-Object {$_.Relative -ceq 'system/pickup.int'}).Count -eq 1) 'Five-map closure includes exactly one owned owl letter file'
+# Help popups (pickup.int) and the last folio page (pickup2.int): staged when owned, never required.
+Assert-HpvrTest ($closure.Inputs.Relative -notcontains 'system/pickup2.int') 'An edition without pickup2.int still installs'
+[IO.File]::WriteAllBytes((Join-Path $owned 'system/pickup2.int'),[byte[]](1,2,3))
+[IO.File]::WriteAllBytes((Join-Path $owned 'system/Dobby.int'),[byte[]](1,2,3))
+$closure=Get-HpvrDependencySet $owned 'synthetic-graph.exe' $true
+Assert-HpvrTest ($closure.Inputs.Relative -contains 'system/pickup.int' -and $closure.Inputs.Relative -contains 'system/pickup2.int' -and $closure.Inputs.Relative -contains 'system/Dobby.int') 'Level page, popup and folio texts are staged for every map set'
 Assert-HpvrReject { Get-HpvrMapInputs $owned $true $true $false $true } 'Return map cannot bypass Charms dependencies'
+# Maps 5-29 extend the five-map closure from the installer table.
+$laterTable = @(Get-HpvrReleaseMapTable)
+Assert-HpvrReject { Get-HpvrMapInputs $owned $true $true $true $true @(5) } 'Missing Hogwarts Grounds package rejected'
+foreach ($row in $laterTable[5..29]) { [IO.File]::WriteAllBytes((Join-Path $owned $row.Package), [byte[]](20, [byte]$row.Id)) }
+Assert-HpvrReject { Get-HpvrMapInputs $owned $true $true $true $false @(5) } 'Hogwarts Grounds cannot bypass Hogwarts Return'
+Assert-HpvrReject { Get-HpvrMapInputs $owned $true $true $true $true @(6) } 'Later maps cannot bypass Hogwarts Grounds'
+Assert-HpvrReject { Get-HpvrMapInputs $owned $true $true $true $true @(5,7) } 'Later maps cannot skip Lev2_Inc_A'
+Assert-HpvrReject { Get-HpvrMapInputs $owned $true $true $true $true @(5..30) } 'Map 30 is outside the installer table'
+$campaignInputs = @(Get-HpvrMapInputs $owned $true $true $true $true @(5..29))
+Assert-HpvrTest ($campaignInputs.Count -eq 30 -and $campaignInputs[5].Relative -eq 'Maps/Lev2_HogFront.unr' -and $campaignInputs[29].Relative -eq 'Maps/Snapes_Office.unr') 'Full campaign stages the exact Maps/*.unr of maps 0-29'
+Assert-HpvrTest (@(Get-HpvrMapInputs $owned $true $true $true $true @(5)).Count -eq 6) 'Later packages present do not expand a map-5 release'
+Assert-HpvrReject {Get-HpvrDependencySet $owned 'synthetic-graph.exe' $true $true $true $true @(5..29)} 'Campaign closure rejects a missing Hub2 class package (Quidditch)'
+[IO.File]::WriteAllBytes((Join-Path $owned 'system/Hub2.u'),[byte[]](1,2,3))
+Assert-HpvrReject {Get-HpvrDependencySet $owned 'synthetic-graph.exe' $true $true $true $true @(5..29)} 'Campaign closure rejects a missing credits text'
+[IO.File]::WriteAllBytes((Join-Path $owned 'system/hpcredits.int'),[byte[]](1,2,3))
+$script:graphCalls.Clear()
+$closure=Get-HpvrDependencySet $owned 'synthetic-graph.exe' $true $true $true $true @(5..29)
+Assert-HpvrTest ($script:graphCalls.Count -eq 30 -and $closure.Inputs.Relative -contains 'Maps/Lev2_Inc_A.unr' -and $closure.Inputs.Relative -contains 'Maps/Lev5_Final.unr') 'The campaign scans every map dependency closure'
+foreach($relative in @('system/Hub2.u','system/hpcredits.int','system/HPBase.u')) {
+    Assert-HpvrTest (@($closure.Inputs | Where-Object {$_.Relative -eq $relative}).Count -eq 1) "Campaign closure has exactly one $relative"
+}
+$script:graphCalls.Clear()
+$closure=Get-HpvrDependencySet $owned 'synthetic-graph.exe' $true $true $true $true @(5)
+Assert-HpvrTest ($script:graphCalls.Count -eq 6 -and $closure.Inputs.Relative -notcontains 'system/hpcredits.int' -and $closure.Inputs.Relative -notcontains 'Maps/Lev2_Inc_A.unr') 'A map-5 release stages no later data'
 
 # Scene preparation stays opt-in by release capability, never by the presence
 # of an arbitrary EXE beside an older installer. All native work below is mocked.
 foreach ($entry in $entries) { [IO.File]::WriteAllBytes((Join-Path $kit $entry.path), [byte[]](10,20,30,40)) }
-$legacy = [pscustomobject]@{ schema=1; packageName='io.github.hpvr.quest'; apk='HPVR-Quest-Demo.apk'; versionCode=37; files=$entries }
+$legacy = [pscustomobject]@{ schema=1; packageName='io.github.hpvr.quest'; apk='HPVR-Quest.apk'; versionCode=37; files=$entries }
 Write-FixtureManifest $legacy
 $verified = Read-HpvrReleaseManifest $kit
 Assert-HpvrTest ($null -eq (Get-HpvrScenePreparationTool $kit $verified)) 'Legacy release explicitly uses runtime preparation fallback'
@@ -254,7 +401,7 @@ $sceneToolPath = Join-Path $kit 'tools/hpvr_quest_prepare_assets.exe'
 [IO.File]::WriteAllBytes($sceneToolPath, [byte[]](77,90,10,20))
 Assert-HpvrTest ($null -eq (Get-HpvrScenePreparationTool $kit $verified)) 'Unlisted preparation EXE cannot enable old release capability'
 $sceneToolEntry = [pscustomobject]@{ path='tools/hpvr_quest_prepare_assets.exe'; sha256=(Get-FileHash -LiteralPath $sceneToolPath -Algorithm SHA256).Hash }
-$modern = [pscustomobject]@{ schema=1; packageName='io.github.hpvr.quest'; apk='HPVR-Quest-Demo.apk'; versionCode=43; preparedSceneVersion=1; files=@($entries)+@($sceneToolEntry) }
+$modern = [pscustomobject]@{ schema=1; packageName='io.github.hpvr.quest'; apk='HPVR-Quest.apk'; versionCode=43; preparedSceneVersion=1; files=@($entries)+@($sceneToolEntry) }
 Write-FixtureManifest $modern
 $verified = Read-HpvrReleaseManifest $kit
 Assert-HpvrTest ((Get-HpvrScenePreparationTool $kit $verified) -eq $sceneToolPath) 'Matching hashed scene preparation tool selected'
@@ -312,10 +459,29 @@ $testScene=New-HpvrSceneFixture $true $true $true $true
 $prepared=@(Invoke-HpvrScenePreparation $sceneToolPath $testScene.Stage $owned $kit $testScene.Run $true $true $true $true)
 Assert-HpvrTest ($prepared.Count -eq 5 -and $prepared[4].path -eq 'Cache/Scenes/map-4.hpvc' -and $script:sceneCalls.Count -eq 10) 'All five release maps are prepared and verified'
 foreach ($map in 0..4) {
-    Assert-HpvrTest ($script:sceneCalls[2*$map].Arguments[4] -eq [string]$map -and $script:sceneCalls[2*$map+1].Arguments[4] -eq [string]$map -and $script:sceneCalls[2*$map+1].Arguments[-1] -eq '--verify') ("Five-map release independently verifies map $map")
+    Assert-HpvrTest ($script:sceneCalls[$map].Arguments[4] -eq [string]$map -and $script:sceneCalls[5+$map].Arguments[4] -eq [string]$map -and $script:sceneCalls[5+$map].Arguments[-1] -eq '--verify') ("Five-map release independently verifies map $map")
     Assert-HpvrTest ($prepared[$map].sha256 -eq (Get-FileHash -LiteralPath (Join-Path $testScene.Stage $prepared[$map].path) -Algorithm SHA256).Hash) ("Five-map cache $map matches transfer entry")
 }
 $script:sceneCalls.Clear()
+# Maps 5-29 are prepared and verified after the first five.
+$testScene=New-HpvrSceneFixture $true $true $true $true
+foreach ($row in @(Get-HpvrReleaseMapTable)[5..29]) { [IO.File]::WriteAllBytes((Join-Path $testScene.Stage $row.Package),[byte[]](20,[byte]$row.Id)) }
+$prepared=@(Invoke-HpvrScenePreparation $sceneToolPath $testScene.Stage $owned $kit $testScene.Run $true $true $true $true @(5..29))
+Assert-HpvrTest ($prepared.Count -eq 30 -and $prepared[29].path -eq 'Cache/Scenes/map-29.hpvc' -and $script:sceneCalls.Count -eq 60) 'Full campaign release prepares and verifies maps 0-29'
+foreach ($map in 0..29) {
+    Assert-HpvrTest ($script:sceneCalls[$map].Arguments[4] -eq [string]$map -and $script:sceneCalls[30+$map].Arguments[4] -eq [string]$map -and $script:sceneCalls[30+$map].Arguments[-1] -eq '--verify' -and $script:sceneCalls[$map].Arguments -notcontains '--developer') ("Map $map is cooked as a shipped map and verified")
+}
+# The first-level check runs in the same batch, before the levels, and does not count as a level.
+$script:sceneCalls.Clear()
+$testScene=New-HpvrSceneFixture $true
+$companion=[pscustomobject]@{Executable=$sceneToolPath;Arguments=@($testScene.Stage,'--output',(Join-Path $testScene.Run 'PreparedScenes'),'--map','0');Label='first-level check';Name='first-level check';Report=(Join-Path $testScene.Run 'scene-report.txt')}
+$prepared=@(Invoke-HpvrScenePreparation $sceneToolPath $testScene.Stage $owned $kit $testScene.Run $true $false $false $false @() $companion)
+Assert-HpvrTest ($prepared.Count -eq 2 -and $script:sceneCalls.Count -eq 5 -and (Get-Content -LiteralPath $companion.Report) -eq 'SCENE_PREPARE=PASS') 'First-level check runs beside the levels and keeps its report'
+Assert-HpvrTest ((Get-Content -LiteralPath (Join-Path $testScene.Run 'prepared-scene-1.txt')) -eq 'SCENE_PREPARE=PASS' -and $script:sceneCalls[2].Arguments[4] -eq '1') 'Level reports stay matched to their levels'
+$script:sceneCalls.Clear()
+$testScene=New-HpvrSceneFixture $true $true $true $true
+Assert-HpvrReject {Invoke-HpvrScenePreparation $sceneToolPath $testScene.Stage $owned $kit $testScene.Run $true $true $true $true @(5)} 'Missing staged Hogwarts Grounds fails before native preparation'
+Assert-HpvrTest ($script:sceneCalls.Count -eq 0) 'Missing staged map-5 package cannot invoke the preparation helper'
 $testScene=New-HpvrSceneFixture
 $prepared=@(Invoke-HpvrScenePreparation $sceneToolPath $testScene.Stage $owned $kit $testScene.Run)
 Assert-HpvrTest ($prepared.Count -eq 1 -and $prepared[0].path -eq 'Cache/Scenes/map-0.hpvc') 'Default installer prepares only map zero despite map one being present'
@@ -323,7 +489,7 @@ Assert-HpvrTest ($script:sceneCalls.Count -eq 2 -and $script:sceneCalls[0].Argum
 Assert-HpvrTest ($script:sceneCalls[0].Arguments[0] -eq $testScene.Stage -and $script:sceneCalls[0].Arguments[1] -eq '--output' -and $script:sceneCalls[0].Arguments[3] -eq '--map') 'Preparation CLI uses staged owned copy and explicit output/map'
 Assert-HpvrTest ($script:sceneCalls[0].Arguments[2] -eq (Join-Path $testScene.Run 'PreparedScenes') -and -not (Test-HpvrWithin $script:sceneCalls[0].Arguments[2] $testScene.Stage)) 'Native preparation writes only to private sibling outside game-input tree'
 Assert-HpvrTest ($prepared[0].bytes -eq 64 -and $prepared[0].sha256 -eq (Get-FileHash -LiteralPath (Join-Path $testScene.Stage $prepared[0].path) -Algorithm SHA256).Hash) 'Private import manifest hashes exact prepared bytes'
-Assert-HpvrTest ($prepared[0].sha256 -eq (Get-FileHash -LiteralPath (Join-Path $testScene.Run 'PreparedScenes/map-0.hpvc') -Algorithm SHA256).Hash) 'Transferable cache is byte-identical to verified native output'
+Assert-HpvrTest (-not (Test-Path -LiteralPath (Join-Path $testScene.Run 'PreparedScenes/map-0.hpvc'))) 'A verified cache is moved, not kept twice on the disk'
 Assert-HpvrTest (-not (Test-Path -LiteralPath (Join-Path $owned 'Cache')) -and -not (Test-Path -LiteralPath (Join-Path $kit 'Cache'))) 'Preparation never writes original installation or release'
 $script:sceneCalls.Clear()
 $testScene=New-HpvrSceneFixture
@@ -334,8 +500,8 @@ $testScene=New-HpvrSceneFixture
 $prepared=@(Invoke-HpvrScenePreparation $sceneToolPath $testScene.Stage $owned $kit $testScene.Run ($alphaMaps -contains 1))
 Assert-HpvrTest ($prepared.Count -eq 2 -and $script:sceneCalls.Count -eq 4 -and $prepared[0].path -eq 'Cache/Scenes/map-0.hpvc' -and $prepared[1].path -eq 'Cache/Scenes/map-1.hpvc') 'Alpha manifest produces exactly two prepared scenes without CLI opt-in'
 foreach ($map in @(0,1)) {
-    $prepareCall=$script:sceneCalls[2*$map]
-    $verifyCall=$script:sceneCalls[2*$map+1]
+    $prepareCall=$script:sceneCalls[$map]
+    $verifyCall=$script:sceneCalls[2+$map]
     Assert-HpvrTest ($prepareCall.Arguments[4] -eq [string]$map -and $verifyCall.Arguments[4] -eq [string]$map -and $verifyCall.Arguments[-1] -eq '--verify') ("Alpha map $map is independently prepared and verified")
     Assert-HpvrTest ($prepared[$map].sha256 -eq (Get-FileHash -LiteralPath (Join-Path $testScene.Stage $prepared[$map].path) -Algorithm SHA256).Hash) ("Alpha map $map transfer entry matches prepared bytes")
 }
@@ -344,7 +510,7 @@ $testScene=New-HpvrSceneFixture $true $true
 $prepared=@(Invoke-HpvrScenePreparation $sceneToolPath $testScene.Stage $owned $kit $testScene.Run $true $true)
 Assert-HpvrTest ($prepared.Count -eq 3 -and $script:sceneCalls.Count -eq 6 -and $prepared[2].path -eq 'Cache/Scenes/map-2.hpvc') 'Three-map release prepares and verifies exactly three caches'
 foreach ($map in @(0,1,2)) {
-    Assert-HpvrTest ($script:sceneCalls[2*$map].Arguments[4] -eq [string]$map -and $script:sceneCalls[2*$map+1].Arguments[-1] -eq '--verify') ("Three-map release independently verifies map $map")
+    Assert-HpvrTest ($script:sceneCalls[$map].Arguments[4] -eq [string]$map -and $script:sceneCalls[3+$map].Arguments[-1] -eq '--verify') ("Three-map release independently verifies map $map")
     Assert-HpvrTest ($prepared[$map].sha256 -eq (Get-FileHash -LiteralPath (Join-Path $testScene.Stage $prepared[$map].path) -Algorithm SHA256).Hash) ("Three-map cache $map matches transfer entry")
 }
 $script:sceneCalls.Clear()
@@ -374,7 +540,7 @@ $cacheFolder=Join-Path $testScene.Stage 'Cache/Scenes'
 New-Item -ItemType Directory -Path $cacheFolder | Out-Null
 [IO.File]::WriteAllBytes((Join-Path $cacheFolder 'map-1.hpvc'),(New-Object byte[] 64))
 $script:sceneCalls.Clear()
-Assert-HpvrReject {Invoke-HpvrScenePreparation $sceneToolPath $testScene.Stage $owned $kit $testScene.Run} 'Demo preparation cannot accidentally import a pre-existing second-map cache'
+Assert-HpvrReject {Invoke-HpvrScenePreparation $sceneToolPath $testScene.Stage $owned $kit $testScene.Run} 'First-map preparation cannot accidentally import a pre-existing second-map cache'
 Assert-HpvrTest ($script:sceneCalls.Count -eq 0) 'Unexpected cache inventory rejected before helper execution'
 $testScene=New-HpvrSceneFixture
 $cacheParent=Join-Path $testScene.Stage 'Cache'
@@ -394,9 +560,8 @@ Assert-HpvrTest ($installerSource.Contains('$withBroom = $selectedMapIds -contai
 Assert-HpvrTest ($installerSource.Contains('Get-HpvrDependencySet $ownedRoot $graphProbe $withChallenge $withBroom')) 'Package import uses resolved map selection'
 Assert-HpvrTest ($installerSource.Contains('Get-HpvrFrontendAudioPlan $stagedGame $frontendProbe $encodedRoot $privateRun $withChallenge $withBroom')) 'Speech and music enumeration uses the same resolved map selection'
 Assert-HpvrTest ($installerSource.Contains('Invoke-HpvrScenePreparation $scenePreparationTool $stagedGame $ownedRoot $bundleRoot $privateRun $withChallenge $withBroom')) 'Prepared scenes use the same resolved map selection'
-# Evaluate only the packager's mapIds value expression, never its executable
-# script body. In particular, PowerShell must not unwrap a single-map array.
-$packagePath=Join-Path $PSScriptRoot '../workspace/PACKAGE-QUEST-PLAYER.ps1'
+# The packager makes one release for both platforms and declares exactly the maps of its preparation tool.
+$packagePath=Join-Path $PSScriptRoot '../workspace/PACKAGE-PLAYER.ps1'
 $packageTokens=$null
 $packageErrors=$null
 $packageAst=[Management.Automation.Language.Parser]::ParseFile($packagePath,[ref]$packageTokens,[ref]$packageErrors)
@@ -407,14 +572,25 @@ $mapTables=@($packageAst.FindAll({param($node)
 },$true))
 Assert-HpvrTest ($mapTables.Count -eq 1) 'Packager has one explicit release map declaration'
 $mapValue=@($mapTables[0].KeyValuePairs | Where-Object {$_.Item1.Extent.Text -eq 'mapIds'})[0].Item2.Extent.Text
-$mapEvaluator=[scriptblock]::Create('[pscustomobject]@{ mapIds = ' + $mapValue + ' }')
-foreach($code in @(37,54,56,57,71,84,85)) {
-    $hpvrMetadata=[pscustomobject]@{versionCode=$code}
-    $roundtrip=(& $mapEvaluator | ConvertTo-Json -Depth 4) | ConvertFrom-Json
-    $expectedCount=if($code -eq 37){1}elseif($code -ge 85){5}elseif($code -ge 71){4}elseif($code -ge 57){3}else{2}
-    Assert-HpvrTest ($roundtrip.mapIds -is [Array] -and $roundtrip.mapIds.Count -eq $expectedCount -and $roundtrip.mapIds[0] -eq 0) ("Packager C$code map declaration survives JSON as an array")
-    if($code -eq 54){Assert-HpvrTest ($roundtrip.mapIds[1] -eq 1) 'Packager alpha includes challenge map one'}
-    if($code -eq 57){Assert-HpvrTest ($roundtrip.mapIds[1] -eq 1 -and $roundtrip.mapIds[2] -eq 2) 'Packager new alpha includes challenge and broom maps'}
+$hpvrShippedMapIds=@(0..29)
+$roundtrip=(& ([scriptblock]::Create('[pscustomobject]@{ mapIds = ' + $mapValue + ' }')) | ConvertTo-Json -Depth 4) | ConvertFrom-Json
+Assert-HpvrTest ($roundtrip.mapIds -is [Array] -and ($roundtrip.mapIds -join ',') -eq (@(0..29) -join ',')) 'Packager declares maps 0-29 as a JSON array'
+Assert-HpvrTest (@(Get-HpvrReleaseMapIds ([pscustomobject]@{versionCode=100;mapIds=@($roundtrip.mapIds)})).Count -eq 30) 'Installer accepts the packager declaration'
+$packageSource=Get-Content -LiteralPath $packagePath -Raw
+Assert-HpvrTest ($packageSource.Contains('--shipped-maps') -and $packageSource.Contains("executable = 'pcvr/HarryPotterVR.exe'") -and $packageSource.Contains("HPVR_DEVELOPER_MAPS=ON; package a build made without")) 'Packager reads the preparation tool, holds the PC VR build and refuses developer builds'
+foreach ($launcher in @('PLAY-PCVR.bat', 'PLAY-PCVR-STEAMVR.bat', 'PLAY-PCVR-META.bat', 'PLAY-PCVR-VD.bat')) {
+    Assert-HpvrTest ((Get-Content -LiteralPath (Join-Path $PSScriptRoot "pcvr/$launcher") -Raw).Contains('"%~dp0pcvr\HarryPotterVR.exe" %*') -and $packageSource.Contains("'$launcher'")) "$launcher starts the packaged PC VR build"
+}
+# One version everywhere a player or a tool can read it.
+$repository=Join-Path $PSScriptRoot '../..'
+$gradleSource=Get-Content -LiteralPath (Join-Path $repository 'android/app/build.gradle') -Raw
+Assert-HpvrTest ($gradleSource -match "versionName '([0-9]+\.[0-9]+\.[0-9]+)'") 'build.gradle has a version name'
+$releaseVersion=$Matches[1]
+Assert-HpvrTest ($gradleSource -match 'versionCode (\d+)' -and [int]$Matches[1] -ge $campaignCode) 'build.gradle has a full-campaign versionCode'
+Assert-HpvrTest ((Get-Content -LiteralPath (Join-Path $repository 'src/quest/include/hpvr/quest_welcome.h') -Raw).Contains('kPlayerVersion="' + $releaseVersion + '"')) 'The welcome page shows the build version'
+Assert-HpvrTest ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'CHANGELOG.md') -Raw) -match ('(?m)^## ' + [regex]::Escape($releaseVersion) + '\b')) 'The changelog has an entry for this version'
+foreach ($document in @('README.md', 'tools/release/PLAYER-INSTALL.md', 'docs/RELEASE-BUILD.md')) {
+    Assert-HpvrTest ((Get-Content -LiteralPath (Join-Path $repository $document) -Raw).Contains($releaseVersion)) "$document names version $releaseVersion"
 }
 # Audio uses synthetic probe output; no original clips or native programs are used.
 $script:audioCalls = [Collections.Generic.List[object]]::new()
@@ -423,7 +599,7 @@ function Invoke-HpvrChecked([string]$Executable, [string[]]$Arguments, [string]$
     $script:audioCalls.Add([pscustomobject]@{Arguments=$Arguments; Label=$Label})
     $passRoot = $Arguments[1]
     New-Item -ItemType Directory -Path $passRoot -Force | Out-Null
-    $map = if ($Arguments -contains '--map') { [int]$Arguments[-1] } else { -1 }
+    $map = if ($Arguments -contains '--map') { [int]$Arguments[[array]::IndexOf($Arguments, '--map') + 1] } else { -1 }
     $rows = [Collections.Generic.List[string]]::new()
     $count = if ($script:audioMode -eq 'truncated') { 2 } else { 20 }
     for ($index = 0; $index -lt $count; ++$index) {
@@ -437,6 +613,10 @@ function Invoke-HpvrChecked([string]$Executable, [string[]]$Arguments, [string]$
     if ($script:audioMode -eq 'duplicate') { $rows.Add($rows[0]) }
     if ($script:audioMode -eq 'unsafe-name') { $rows.Add("../escape.0123abcd.s16`t1") }
     if ($script:audioMode -eq 'channel-mismatch') { $rows.Add("Invalid.0123abcd.stereo.s16`t1") }
+    if ($map -eq 12) {  # Lev2_fire1 music names contain '-'
+        $rows.Add("JS_GreenCauldron-24.0123abcd.stereo.s16`t2")
+        [IO.File]::WriteAllBytes((Join-Path $passRoot 'JS_GreenCauldron-24.0123abcd.stereo.s16.mp2'), [byte[]](7,7,7))
+    }
     $unique = 'Map' + ($map + 1) + '.0123abcd.s16'
     $rows.Add($unique + "`t1")
     [IO.File]::WriteAllBytes((Join-Path $passRoot ($unique + '.mp2')), [byte[]](4,5,6))
@@ -481,6 +661,47 @@ $audioFixture = New-HpvrAudioFixture
 $plan = Get-HpvrFrontendAudioPlan $owned 'synthetic-audio.exe' $audioFixture.Encoded $audioFixture.Run $true $true $true $true
 Assert-HpvrTest ($plan.Count -eq 25 -and $script:audioCalls.Count -eq 5 -and $script:audioCalls[4].Arguments[-1] -eq '4') 'Return-map audio is enumerated and merged with preceding levels'
 Assert-HpvrReject { Get-HpvrFrontendAudioPlan $owned 'synthetic-audio.exe' $audioFixture.Encoded $audioFixture.Run $true $true $false $true } 'Return audio cannot omit Charms'
+Assert-HpvrTest (@($script:audioCalls | Where-Object { $_.Arguments -contains '--world-audio' }).Count -eq 0) 'Quest audio plan never asks for world-audio clips'
+# PCVR has no runtime MPEG decoder: every probe pass also plans the map's world-audio clips.
+$script:audioCalls.Clear()
+$audioFixture = New-HpvrAudioFixture
+$plan = Get-HpvrFrontendAudioPlan $owned 'synthetic-audio.exe' $audioFixture.Encoded $audioFixture.Run $true $true $true $true @() $true
+Assert-HpvrTest ($plan.Count -eq 25 -and $script:audioCalls.Count -eq 5 -and
+    @($script:audioCalls | Where-Object { $_.Arguments[-1] -eq '--world-audio' -and $_.Arguments -contains '--map' }).Count -eq 5) 'PCVR audio passes request world-audio clips on every map'
+Assert-HpvrTest ($installerSource.Contains('$withReturn $laterMapIds ($Platform -eq ''PCVR'')')) 'Only the PCVR install plans world-audio clips'
+# One probe pass per map; every pass feeds the shared pre-decoded cue cache.
+$script:audioCalls.Clear()
+$audioFixture = New-HpvrAudioFixture
+$plan = Get-HpvrFrontendAudioPlan $owned 'synthetic-audio.exe' $audioFixture.Encoded $audioFixture.Run $true $true $true $true @(5..29)
+Assert-HpvrTest ($plan.Count -eq 51 -and $script:audioCalls.Count -eq 30 -and $plan['JS_GreenCauldron-24.0123abcd.stereo.s16'] -eq 2) 'Campaign audio adds one probe pass per map, accepts hyphenated music cues and deduplicates shared cues'
+foreach ($map in 5..29) {
+    Assert-HpvrTest ($script:audioCalls[$map].Arguments[-2] -eq '--map' -and $script:audioCalls[$map].Arguments[-1] -eq [string]$map) ("Map $map cues are enumerated explicitly")
+    Assert-HpvrTest ($plan.ContainsKey('Map' + ($map + 1) + '.0123abcd.s16')) ("Map $map cue reaches the shared decoding input")
+}
+Assert-HpvrTest (@(Get-ChildItem -LiteralPath $audioFixture.Run -Directory -Filter 'encoded-map-*').Count -eq 0) 'Per-map copies of encoded clips are removed after the merge'
+Assert-HpvrReject { Get-HpvrFrontendAudioPlan $owned 'synthetic-audio.exe' $audioFixture.Encoded $audioFixture.Run $true $true $true $false @(5) } 'Later audio cannot omit Hogwarts Return'
+Assert-HpvrReject { Get-HpvrFrontendAudioPlan $owned 'synthetic-audio.exe' $audioFixture.Encoded $audioFixture.Run $true $true $true $true @(6) } 'Later audio cannot skip Hogwarts Grounds'
+# Contract probe: the bundled cook tool must ship every declared map.
+$script:probeOutput = 'SHIPPED_MAPS=0,1,2,3,4,5'
+$script:probeCalls = 0
+function Invoke-HpvrChecked([string]$Executable,[string[]]$Arguments,[string]$Label) { ++$script:probeCalls; $script:probeOutput; 'CAMPAIGN_SHIPPED=0' }
+Assert-HpvrToolShipsMaps 'synthetic-prepare.exe' @(0,1,2,3,4)
+Assert-HpvrTest ($script:probeCalls -eq 0) 'Five-map releases never call the newer --shipped-maps probe'
+Assert-HpvrToolShipsMaps 'synthetic-prepare.exe' @(0,1,2,3,4,5)
+Assert-HpvrTest ($script:probeCalls -eq 1) 'Map-5 release probes the cook tool once'
+Assert-HpvrReject { Assert-HpvrToolShipsMaps 'synthetic-prepare.exe' @(0..29) } 'Full campaign manifest with older tools is rejected'
+$script:probeOutput = 'SHIPPED_MAPS=' + (@(0..29) -join ',')
+Assert-HpvrToolShipsMaps 'synthetic-prepare.exe' @(0..29)
+Assert-HpvrTest $true 'Full campaign tools accept a full campaign manifest'
+$script:probeOutput = 'garbage'
+Assert-HpvrReject { Assert-HpvrToolShipsMaps 'synthetic-prepare.exe' @(0..5) } 'Unreadable probe output fails closed'
+Assert-HpvrToolShipsMaps '' @(0..29)
+Assert-HpvrTest $true 'Releases without a preparation tool skip the probe'
+Assert-HpvrTest ($installerSource.Contains('Assert-HpvrToolShipsMaps (Get-HpvrScenePreparationTool $bundleRoot $release) $selectedMapIds') -and
+    $installerSource.IndexOf('Assert-HpvrToolShipsMaps (Get-HpvrScenePreparationTool') -lt $installerSource.IndexOf('$dependencies = Get-HpvrDependencySet')) 'Main installer probes the tools before staging any data'
+Assert-HpvrTest ($installerSource.Contains('Get-HpvrDependencySet $ownedRoot $graphProbe $withChallenge $withBroom $withCharms $withReturn $laterMapIds') -and
+    $installerSource.Contains('$privateRun $withChallenge $withBroom $withCharms $withReturn $laterMapIds') -and
+    $installerSource.Contains('Invoke-HpvrScenePreparation $scenePreparationTool $stagedGame $ownedRoot $bundleRoot $privateRun $withChallenge $withBroom $withCharms $withReturn $laterMapIds')) 'Packages, cues and scenes use the same later-map selection'
 
 $permissionCommands = @(Get-HpvrDataPermissionCommands @('system/HPBase.u','Cache/Audio/test.s16','Cache/Scenes/map-3.hpvc'))
 $permissionText = $permissionCommands -join "`n"
@@ -497,6 +718,8 @@ foreach ($unsafe in @('saves/slot.sav','../Maps/map.unr',"Maps/bad'file",'/sdcar
     Assert-HpvrReject { Get-HpvrDataPermissionCommands @($unsafe) } 'Unsafe permission target rejected'
 }
 Assert-HpvrReject { Get-HpvrDataPermissionCommands @() } 'Empty permission import rejected'
+Assert-HpvrTest ($installerSource.IndexOf('Assert-HpvrSameSigner (Join-Path') -gt 0 -and $installerSource.IndexOf('Assert-HpvrSameSigner (Join-Path') -lt $installerSource.IndexOf('$dependencies = Get-HpvrDependencySet')) 'The signing key is checked before any data is staged'
+Assert-HpvrTest ($installerSource.Contains('$laterMapIds $firstLevelCheck)') -and $installerSource.Contains('$GamePath = Get-HpvrTypedPath $GamePath')) 'Main installer passes the first-level check and cleans the typed folder'
 $script:permissionCalls = 0
 function Invoke-HpvrChecked([string]$Executable,[string[]]$Arguments,[string]$Label) {
     ++$script:permissionCalls
@@ -504,5 +727,29 @@ function Invoke-HpvrChecked([string]$Executable,[string[]]$Arguments,[string]$La
 }
 Assert-HpvrReject { Set-HpvrDataPermissions 'synthetic-adb' @('-s','test') @('Maps/test.unr') } 'Permission failure prevents success'
 Assert-HpvrTest ($script:permissionCalls -eq 1) 'Stop at first failed permission batch'
-Assert-HpvrTest ($installerSource.IndexOf('Set-HpvrDataPermissions $adb') -lt $installerSource.IndexOf('INSTALL=PASS')) 'Access verification precedes installation success'
+Assert-HpvrTest ($installerSource.IndexOf('Set-HpvrDataPermissions $adb') -lt $installerSource.IndexOf('INSTALL=PASS DATA_IMPORT')) 'Access verification precedes installation success'
+Assert-HpvrTest ($installerSource.Contains("if (-not `$PrepareOnly -and `$Platform -eq 'Quest')")) 'PCVR install never looks for adb or a headset'
+Assert-HpvrTest ($installerSource.IndexOf("if (`$Platform -eq 'PCVR')") -lt $installerSource.IndexOf('$apk = Join-Path $bundleRoot $release.apk')) 'PCVR install returns before any APK step'
+Assert-HpvrTest ($installerSource.IndexOf("throw 'This is the PCVR release.") -gt 0 -and $installerSource.IndexOf("throw 'This is the Quest release.") -gt 0) 'Release / platform mismatch is rejected both ways'
+# The real parallel runner, with harmless Windows commands: results stay in job order, a failure stops the
+# batch and names the job, and arguments with blanks, quotes and trailing backslashes survive.
+. (Join-Path $PSScriptRoot 'INSTALL-HPVR.ps1') -LibraryOnly
+$shell = Join-Path $PSHOME 'powershell.exe'
+$jobs = @(foreach ($value in 1..4) {
+    [pscustomobject]@{ Executable = $env:ComSpec; Label = "job $value"; Name = "job $value"
+        Arguments = @('/d', '/c', "ping -n $(5 - $value) 127.0.0.1 >nul & echo result-$value") }
+})
+$parallel = Invoke-HpvrBatch $jobs 4 'Test'
+Assert-HpvrTest ($parallel.Count -eq 4 -and (@($parallel | ForEach-Object { ([string]$_[0]).Trim(' "') }) -join ',') -eq 'result-1,result-2,result-3,result-4') 'Parallel results keep the job order'
+$failed = $null
+try { $null = Invoke-HpvrBatch @($jobs[0], [pscustomobject]@{ Executable = $env:ComSpec; Label = 'broken job'; Name = 'broken'; Arguments = @('/d', '/c', 'exit 7') }) 2 'Test' } catch { $failed = $_.Exception.Message }
+Assert-HpvrTest ($failed -match 'broken job failed \(exit 7\)') 'A failed parallel job stops the installer with its name'
+$tricky = @('C:\My Games\', 'plain', 'a"b', '')
+$echoScript = Join-Path $fixture 'echo arguments.ps1'
+Set-Content -LiteralPath $echoScript -Value '$args | ForEach-Object { "[$_]" }' -Encoding ASCII
+$echoed = Invoke-HpvrBatch @([pscustomobject]@{ Executable = $shell; Label = 'echo'; Name = 'echo'; Arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $echoScript) + $tricky }) 2 'Test'
+Assert-HpvrTest ((@($echoed[0]) -join '') -ceq '[C:\My Games\][plain][a"b][]') 'Arguments reach the helper unchanged'
+Assert-HpvrReject { Assert-HpvrFreeSpace $fixture 1e9 'This test' } 'A drive without enough space is refused before any work'
+Assert-HpvrFreeSpace '\\server\share\folder' 1e9 'This test'
+Assert-HpvrTest $true 'Network folders skip the free-space check'
 Write-Output "PLAYER_INSTALL_TESTS=PASS checks=$script:checks device_actions=0 native_tools_executed=0 fixtures=$fixture"

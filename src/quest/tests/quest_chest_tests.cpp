@@ -59,6 +59,30 @@ int main(int argc,char** argv){try{
         }
         check(reward_count==50&&card_count==1,"owned chest contents are 49 beans and one Burdock card");
         std::cout<<"OWNED_CHESTS count="<<chest_count<<" rewards="<<reward_count<<" cards="<<card_count<<'\n';
+        // Lev2_Inc_B (row 7, kCastleWalk carries kMapCastleRewards):
+        // every DragonBush SpawnThingy JellyBean spawner is a real kind-0 pickup
+        // (SpawnedPickup id, source = spawner), so retail's collectible beans
+        // exist and no visual-only stand-in flies.
+        {
+            check(HasCastleRewards(7),"row 7 cooks SpawnThingy beans as pickups");
+            const auto inc_b=root/"Maps/Lev2_Inc_B.unr";
+            hpvr_hp1_player_start_report inc_start{};
+            check(hpvr_hp1_load_player_start_utf8(inc_b.string().c_str(),kMetersPerUnrealUnit,0,&inc_start)==0,"Inc_B player start");
+            const float inc_yaw=inc_start.rotation_units[1]*kTau/65536;
+            std::vector<GpuVertex> inc_vertices;std::vector<std::uint8_t> inc_pixels;std::uint32_t inc_layers=0;
+            std::vector<BeanDraw> inc_beans;
+            check(LoadOwnedBeans(root,inc_b,inc_start,inc_yaw,inc_vertices,inc_pixels,inc_layers,inc_beans),"Inc_B beans load");
+            unsigned spawners=0;
+            for(const auto& s:spawn_visuals::LoadSpawners(hpvr::wand::inspect_hp1_actor_visuals(inc_b))){
+                if(s.kind!=spawn_visuals::SpawnKind::bean)continue;
+                ++spawners;
+                check(std::ranges::any_of(inc_beans,[&](const BeanDraw& b){
+                    return b.source_actor==s.actor&&b.actor_reference==chest::SpawnedPickup(s.actor)&&b.kind==0;}),
+                    "each Inc_B bean spawner has a collectible pickup");
+            }
+            check(spawners>=3,"owned Inc_B DragonBush bean spawners");
+            std::cout<<"OWNED_INC_B_SPAWNED_BEANS spawners="<<spawners<<" beans="<<inc_beans.size()<<'\n';
+        }
     }
     std::cout<<"CHEST_TESTS=PASS checks="<<checks<<'\n';return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

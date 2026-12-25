@@ -41,6 +41,7 @@ struct LessonMetadata {
     std::int32_t player_reference{}, teacher_reference{}, referee_reference{};
     std::map<std::string, std::int32_t> scenes_by_tag;
     float normal_speed_unreal{}, boost_speed_unreal{}, pitch_up_degrees{}, pitch_down_degrees{};
+    std::array<float, 2> max_banked_seconds{100, 100};  // fMaxBankedTime(_Path2): scale of the countdown bar
 };
 
 namespace lesson_detail {
@@ -179,6 +180,7 @@ inline LessonMetadata ParseLessonMetadata(const wand::Hp1ActorVisualCensus& cens
                     throw std::runtime_error("Invalid broom stage time");
             }
         }
+        result.max_banked_seconds = {Number(referee, "fMaxBankedTime", 100), Number(referee, "fMaxBankedTime_Path2", 100)};
         result.minimum_hits = Integer(referee, "MinHoopsToPass", 0, 125);
         result.first_path = Integer(referee, "PathToStartWith", 1, 2);
         result.normal_speed_unreal = Number(player, "AirSpeedNormal", 0);

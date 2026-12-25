@@ -13,8 +13,10 @@ struct ReturnMetadata {
     std::string sale_scene;
 };
 
+// lumos_arena: Lev3_Lumos tut3Peeves (waitforTriggerLumos) needs only its
+// own flight legs; the map-4 opening scene and Malfoy are not required there.
 bool LoadReturnMetadata(const wand::Hp1ActorVisualCensus& census,
-    const hpvr_hp1_player_start_report& start,float yaw,ReturnMetadata& output){
+    const hpvr_hp1_player_start_report& start,float yaw,ReturnMetadata& output,bool lumos_arena=false){
     if(census.status!=wand::Hp1ProfileStatus::ok)return false;
     ReturnMetadata result;
     const wand::Hp1ActorVisual* peeves_actor=nullptr;
@@ -43,7 +45,7 @@ bool LoadReturnMetadata(const wand::Hp1ActorVisualCensus& census,
                 result.opening_scene=actor.actor_reference;
             }
     }
-    if(!peeves_actor||!result.opening_scene||!result.harry_actor||!result.malfoy_actor||
+    if(!peeves_actor||(!lumos_arena&&(!result.opening_scene||!result.malfoy_actor))||!result.harry_actor||
         result.peeves_trigger.empty()||result.peeves_defeated.empty())return false;
     const auto leg=[&](const std::string& first,const std::string& destination,ReturnFlightLeg& out){
         const auto path=named.find(AsciiFold(first)),station=named.find(AsciiFold(destination));
@@ -581,10 +583,10 @@ void OrientReturnStudentDoors(std::vector<DoorDraw>& doors){
             pose->rotation_units[1]=std::copysign(std::abs(pose->rotation_units[1]),door.motion.keys[1].rotation_units[1]);
     }
 }
-bool UpdateMerchantApproach(bool& armed,bool controlled,float distance){
-    if(controlled||!std::isfinite(distance)){armed=false;return false;}
-    if(distance>2.3F)armed=true;
-    return armed&&distance>=.01F&&distance<=1.9F;
+// The arming lives in the portable merchant::UpdateApproach; the
+// runtime calls it through merchant::DecideBumpSale, the host tests through this.
+[[maybe_unused]] bool UpdateMerchantApproach(bool& armed,bool controlled,float distance){
+    return merchant::UpdateApproach(armed,controlled,distance);
 }
 std::vector<std::size_t> ReturnContactOrder(const std::vector<CharacterDraw>& actors,const std::array<float,3>& player,
                                          std::int32_t merchant,bool can_purchase){

@@ -3,24 +3,25 @@
 ## Casting modes
 
 **CLASSIC** is the default. Hold the right trigger to sweep the colored aim
-reticle, then release. Eligible targets display the Flipendo symbol and select
-that spell automatically; other surfaces receive the basic air cast.
+reticle, then release. Eligible targets display the symbol of their spell and
+select it automatically; other surfaces receive the basic air cast.
 
 **VISIBLE GESTURE** uses the same aiming step. Acquiring an eligible target locks
-it and starts the stroke; draw a Flipendo curl and release. The stroke is visible.
+it and starts the stroke; draw the pattern of its spell and release. The stroke is visible.
 
 **GESTURE** behaves the same way but hides the stroke. Neither gesture mode locks
 empty space on trigger-down. Gameplay matching accepts rotation, reversed drawing
 direction and varied proportions while checking the overall curl structure.
 The classroom retains its guided exercise and separate Original/Relaxed policies.
 
-**VOICE CASTING** is an independent, optional setting for the challenge. Hold the
-trigger on an eligible target and say “Flipendo”. Keep holding to cast again once
+**VOICE CASTING** is an independent, optional setting. Hold the trigger on an
+eligible target and say its spell: Flipendo, Alohomora, Wingardium Leviosa,
+Incendio or Lumos. Keep holding to cast again once
 the projectile and Harry's incantation finish; release to acquire another target.
 Microphone permission is required. **VOICE HINTS** can be enabled separately and
 are off by default; hidden hints do not disable recognition.
 
-Voice recognition runs entirely on the headset. Public builds do not save or
+Voice recognition runs entirely on the headset, or on the PC for PC VR. Public builds do not save or
 upload microphone audio. It is experimental and has only been tested by the
 author: pronunciations can be missed and near-sounding phrases can trigger while
 aiming. See [voice behavior and limitations](../tools/voice/README.md).
@@ -51,7 +52,7 @@ Challenge menu saves retain checkpoint recovery instead of a rolling position
 near a fall. Older saves remain readable; if their exact historical checkpoint
 state is unavailable, recovery uses a recorded book or the level entrance.
 
-**LEVEL SELECT** starts either supported map fresh in the selected save slot.
+**LEVEL SELECT** starts any opened level fresh in the selected save slot.
 Replacing that slot requires confirmation. Failed loading leaves saves intact.
 
 **REFRESH RATE** offers runtime default or supported 72/80/90/120 Hz modes.

@@ -54,6 +54,13 @@ struct Hp1PackageLinkResult {
     std::size_t native_module_count{};
 };
 
+// Two PolyFlags bits that retail uses only inside its editor (PF_Memorized, PF_Selected)
+// carry what the renderer must know about a surface's texture. The builder clears them in the
+// authored flags first, so a set bit always comes from the texture's class.
+inline constexpr std::uint32_t kHp1SurfaceFlipbook = 0x01000000U;  // Fire.FireTexture: kHp1FireFrames consecutive layers
+inline constexpr std::uint32_t kHp1SurfaceWet = 0x02000000U;       // Fire.WetTexture: rippling water
+inline constexpr std::uint32_t kHp1SurfaceRenderFlags = kHp1SurfaceFlipbook | kHp1SurfaceWet;
+
 struct Hp1TexturedBspVertex {
     Hp1BspVector position_m{};
     Hp1BspVector normal{};
@@ -90,6 +97,7 @@ struct Hp1TexturedBspScene {
     std::size_t decoded_texture_count{};
     std::size_t fallback_material_count{};
     std::size_t fallback_triangle_count{};
+    std::size_t restored_surface_count{};  // see restore_hp1_brush_surface_materials
 };
 
 struct Hp1LightmapRepair {
@@ -156,6 +164,7 @@ struct Hp1CharacterActor {
     std::vector<Hp1CharacterSkinOverride> skins;
     // Hidden only by its class default (Hedwig): present, but shown by script.
     bool hidden_by_default{};
+    std::uint8_t render_style{1}; // Authored ERenderStyle; 2 means palette-index masking.
 };
 
 struct Hp1CharacterManifest {
@@ -189,6 +198,11 @@ struct Hp1CharacterManifest {
     std::int32_t excluded_actor_reference = 0,
     const std::vector<Hp1ActorVisual>& additional_actors = {},
     bool include_decorations = false);
+
+// Some mover brushes were saved with untextured BSP surfaces while their own Polys still
+// name the material (Lev2_HogFront_3 chasegate, Lev4_Sneak2 JamesLilli, Lev3_Troll BrokenTrollDoor).
+// Copies texture and PolyFlags from the coplanar authored polygon; returns the surfaces changed.
+std::size_t restore_hp1_brush_surface_materials(Hp1BspTopology& brush, const Hp1BspTopology& polygons);
 
 // Builds a bounded BSP preview with repeating normalized UVs and a uniform
 // RGBA8 texture array. Direct Engine.Texture P8 materials are decoded from the

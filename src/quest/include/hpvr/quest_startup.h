@@ -6,8 +6,8 @@
 #include <string>
 #include <vector>
 namespace hpvr::quest {
-// Reassemble the user's original legal/Warner startup artwork before loading
-// world geometry. Nothing proprietary is embedded in the executable.
+// Reassemble the original legal/Warner startup artwork before loading world geometry. Nothing
+// proprietary is embedded in the executable.
 inline std::vector<std::uint8_t> LoadWarnerStartup(const std::filesystem::path& root){
     const auto package=root/"system/HPMenu.u";
     const auto table=wand::inspect_hp1_package_link_table(package);

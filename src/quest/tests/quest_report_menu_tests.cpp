@@ -79,8 +79,9 @@ int main(int argc,char** argv){try{
         }
         Check(previous==float(front.assets.report_sand[house].height),"full vial shows all authored sand");
     }
-    for(unsigned card=0;card<25;++card){const auto quads=front.FolioCardQuads(card);Check(!quads.empty(),"all 25 original folio slots render");for(const auto& q:quads)Bounds(q);}
-    Check(front.FolioCardQuads(25).empty(),"unknown folio slot rejected");
+    for(unsigned card=0;card<25;++card){auto quads=front.FolioCardQuads(card);Check(quads.empty()==(card==24),"24 small folio slots render, card 101 has its own page");
+        const auto large=front.FolioLargeQuads(card);Check(!large.empty(),"all 25 original large cards render");quads.insert(quads.end(),large.begin(),large.end());for(const auto& q:quads)Bounds(q);}
+    Check(front.FolioCardQuads(25).empty()&&front.FolioLargeQuads(25).empty(),"unknown folio slot rejected");
     front.selection=4;front.Input(0,false,false);front.Input(0,true,false);
     Check(front.screen==FrontScreen::Vr&&front.vr_return==FrontScreen::Pause,"original Options orb opens VR settings");
     front.Input(0,false,false);front.Input(0,false,true);
@@ -99,7 +100,8 @@ int main(int argc,char** argv){try{
         FrontAssets owned;
         Check(LoadFrontAssets(argv[1],&owned,3),"owned map3 frontend loads");
         const auto actors=hpvr::wand::inspect_hp1_actor_visuals(std::filesystem::path(argv[1])/"Maps/Lev_Tut3.unr");
-        const auto lessons=charms::LoadLessons(argv[1],actors);unsigned count=0;
+        const auto taught=charms::LoadLessons(argv[1],actors);unsigned count=0;
+        const std::array<charms::LessonMetadata,2> lessons{taught[0],taught[1]}; // Lev_Tut3 places no Incendio lesson.
         for(const auto& lesson:lessons){
             Check(lesson.valid,"owned charms lesson metadata loads");
             Check(!charms::LessonLine(lesson,"LessonIntro").empty(),"owned lesson starts with an authored intro");

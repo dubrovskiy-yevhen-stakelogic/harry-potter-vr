@@ -114,11 +114,14 @@ bool BuildBroomAvatarFromPrepared(const wand::Hp1SkeletalSkin& skin,
 }
 
 bool BuildBroomAvatar(const std::filesystem::path& root,const std::vector<GpuVertex>& prepared,
-    const CharacterDraw& player,BroomAvatar& output){
+    const CharacterDraw& player,BroomAvatar& output,bool quidditch=false){
     if(AsciiFold(player.class_name)!="harrypotter.broomharry")return false;
     const auto package=root/"System/HarryPotter.u";
-    const auto topology=wand::build_hp1_skeletal_triangle_mesh(package,497,kMetersPerUnrealUnit);
-    const auto skin=wand::load_hp1_skeletal_skin(package,497);
-    if(topology.census.object_name!="skremharryMesh"||skin.census.animation_reference!=1647)return false;
+    // Lev2_Quid1 / Lev3_Quid2 set Mesh=skquidharryMesh on their BroomHarry (same body, match robe).
+    const std::int32_t reference=quidditch?1870:497;
+    const auto topology=wand::build_hp1_skeletal_triangle_mesh(package,reference,kMetersPerUnrealUnit);
+    const auto skin=wand::load_hp1_skeletal_skin(package,reference);
+    if(topology.census.object_name!=(quidditch?"skquidharryMesh":"skremharryMesh")||
+       skin.census.animation_reference!=(quidditch?1814:1647))return false;
     return BuildBroomAvatarFromPrepared(skin,topology,prepared,player,output);
 }

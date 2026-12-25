@@ -1,5 +1,5 @@
 // Read authored non-fire Fire01 overrides once at load. Prepared cache data
-// remains immutable on disk; only the former fire approximation is removed.
+// remains immutable on disk; only the generic fire stand-in is taken out.
 using AmbientParticleEmitter=hpvr::quest::ambient::Emitter;
 using AmbientParticle=hpvr::quest::ambient::Particle;
 using hpvr::quest::ambient::BuildAmbientParticles;

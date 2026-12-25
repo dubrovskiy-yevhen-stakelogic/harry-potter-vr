@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -7,11 +8,37 @@
 
 namespace hpvr::quest {
 
-enum class VoiceSpell : std::uint8_t { Flipendo, Alohomora, Wingardium };
+// Append only; values follow GestureSpell (Incendio 3, Lumos 4).
+enum class VoiceSpell : std::uint8_t { Flipendo, Alohomora, Wingardium, Incendio, Lumos };
 [[nodiscard]] inline std::string_view VoiceKeyword(VoiceSpell spell) noexcept {
     return spell == VoiceSpell::Flipendo ? "flipendo" :
            spell == VoiceSpell::Alohomora ? "alohomora" :
-           spell == VoiceSpell::Wingardium ? "wingardium" : "";
+           spell == VoiceSpell::Wingardium ? "wingardium" :
+           spell == VoiceSpell::Incendio ? "incendio" :
+           spell == VoiceSpell::Lumos ? "lumos" : "";
+}
+// Every voice-castable spell, in VoiceSpell order. The campaign grants no
+// other spell; spellFastFlip is spoken Flipendo.
+inline constexpr std::array<VoiceSpell, 5> kVoiceSpells{
+    VoiceSpell::Flipendo, VoiceSpell::Alohomora, VoiceSpell::Wingardium,
+    VoiceSpell::Incendio, VoiceSpell::Lumos};
+// The '@LABEL' that ends each of the spell's paths in tools/voice/flipendo.keywords
+// and that the decoder reports for it.
+[[nodiscard]] inline std::string_view VoiceKeywordLabel(VoiceSpell spell) noexcept {
+    return spell == VoiceSpell::Flipendo ? "FLIPENDO" :
+           spell == VoiceSpell::Alohomora ? "ALOHOMORA" :
+           spell == VoiceSpell::Wingardium ? "WINGARDIUM" :
+           spell == VoiceSpell::Incendio ? "INCENDIO" :
+           spell == VoiceSpell::Lumos ? "LUMOS" : "";
+}
+// Fewest decoder tokens an accepted result may carry. Shorter results are
+// fragments of a path; every path in the keyword file must reach this count.
+// Paths today: Flipendo 5-7, Alohomora 4-9, Wingardium 6-10, Incendio 5,
+// Lumos 3-4 tokens (checked by hpvr_quest_voice_keywords_tests).
+[[nodiscard]] inline std::int32_t VoiceMinimumKeywordTokens(VoiceSpell spell) noexcept {
+    return spell == VoiceSpell::Wingardium ? 6 :
+           spell == VoiceSpell::Alohomora ? 4 :
+           spell == VoiceSpell::Incendio || spell == VoiceSpell::Lumos ? 3 : 2;
 }
 
 enum class VoiceCastStatus : std::uint8_t {
@@ -73,14 +100,19 @@ struct VoiceInputMeter {
     void Reset() noexcept { *this = {}; }
 };
 
-inline constexpr std::uint64_t kVoiceMaxGeneration = (std::uint64_t{1} << 56) - 1;
+// Bits 0-4 gates, 5-7 spell (five spell ids fit in three bits), 8-62
+// generation; bit 63 is the worker shutdown.
+inline constexpr std::uint64_t kVoiceMaxGeneration = (std::uint64_t{1} << 55) - 1;
 inline constexpr float kVoiceMinWordSeconds = 0.25F;
 inline constexpr float kVoiceMaxWordSeconds = 1.8F;
+// "Lumos" is two syllables: shorter than Flipendo, so its upper bound is tighter.
+inline constexpr float kVoiceMaxLumosSeconds = 1.2F;
 [[nodiscard]] inline float VoiceMinimumWordSeconds(VoiceSpell spell) noexcept {
     return spell==VoiceSpell::Alohomora ? .16F : kVoiceMinWordSeconds;
 }
 [[nodiscard]] inline float VoiceMaximumWordSeconds(VoiceSpell spell) noexcept {
-    return spell==VoiceSpell::Wingardium ? 3.5F : kVoiceMaxWordSeconds;
+    return spell==VoiceSpell::Wingardium ? 3.5F :
+           spell==VoiceSpell::Lumos ? kVoiceMaxLumosSeconds : kVoiceMaxWordSeconds;
 }
 
 [[nodiscard]] inline bool VoiceMayListen(const VoiceCastArm& arm) noexcept {
@@ -99,16 +131,16 @@ inline constexpr float kVoiceMaxWordSeconds = 1.8F;
 // The high bit is reserved for worker shutdown, not a valid generation bit.
 [[nodiscard]] inline std::uint64_t PackVoiceArm(const VoiceCastArm& arm) noexcept {
     if (arm.generation > kVoiceMaxGeneration || VoiceKeyword(arm.spell).empty()) return 0;
-    return (arm.generation << 7) | (arm.enabled ? 1ULL : 0ULL) |
+    return (arm.generation << 8) | (arm.enabled ? 1ULL : 0ULL) |
         (arm.permission_granted ? 2ULL : 0ULL) | (arm.focused ? 4ULL : 0ULL) |
         (arm.gameplay_allowed ? 8ULL : 0ULL) | (arm.target_locked ? 16ULL : 0ULL) |
         (static_cast<std::uint64_t>(arm.spell) << 5);
 }
 
 [[nodiscard]] inline VoiceCastArm UnpackVoiceArm(std::uint64_t word) noexcept {
-    return {word >> 7, (word & 1) != 0, (word & 2) != 0,
+    return {(word >> 8) & kVoiceMaxGeneration, (word & 1) != 0, (word & 2) != 0,
             (word & 4) != 0, (word & 8) != 0, (word & 16) != 0,
-            static_cast<VoiceSpell>((word >> 5) & 3)};
+            static_cast<VoiceSpell>((word >> 5) & 7)};
 }
 
 [[nodiscard]] inline bool VoiceEventIsCurrent(const VoiceCastArm& arm,

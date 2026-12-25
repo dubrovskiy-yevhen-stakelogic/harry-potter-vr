@@ -1,4 +1,8 @@
 #include "hpvr/quest_fixture_effects.h"
+#include "hpvr/hp1_gesture.h"
+#include "hpvr/hp1_gesture_c.h"
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -16,7 +20,7 @@ struct CollisionTriangle{
     std::array<float,3> minimum{},maximum{},normal{};
 };
 struct ChallengeProp{std::uint32_t first=0,count=0;std::array<float,3> minimum{},maximum{};};
-struct FlameEmitter{std::array<float,3> position{};float phase=0,scale=.32F;};
+struct FlameEmitter{std::array<float,3> position{};float phase=0,scale=.32F,sprite_m=0;};
 struct PreparedGeometry{
     std::vector<GpuVertex> vertices;
     std::uint32_t map_vertices=0,fixture_vertices=0;
@@ -25,6 +29,38 @@ struct PreparedGeometry{
     std::vector<FlameEmitter> flames;
 };
 #include "../../../android/app/src/main/cpp/quest_candle_restore.inl"
+// PlaceCandleSprites with the scene helpers it uses.
+namespace wand=hpvr::wand;
+constexpr float kMetersPerUnrealUnit=.02F;
+std::array<float,3> SubtractVector(const std::array<float,3>& a,const std::array<float,3>& b){return {a[0]-b[0],a[1]-b[1],a[2]-b[2]};}
+float DotVector(const std::array<float,3>& a,const std::array<float,3>& b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+std::string AsciiFold(std::string s){for(auto& c:s)if(c>='A'&&c<='Z')c=char(c+32);return s;}
+std::array<float,3> ActorLocalPosition(const wand::Hp1ActorVisual& a,const hpvr_hp1_player_start_report&,float){
+    return {float(a.location_unreal.y)*.02F,float(a.location_unreal.z)*.02F,-float(a.location_unreal.x)*.02F};
+}
+#include "../../../android/app/src/main/cpp/quest_candle_sprites.inl"
+void TestCandleSprites(){
+    const auto light=[](int ref,float x,const char* texture,bool shown){
+        wand::Hp1ActorVisual a;a.actor_reference=ref;a.qualified_class_name="Engine.Light";
+        a.location_unreal.x=x;a.draw_scale=.5F;a.draw_scale_serialized=true;
+        if(shown){a.hidden_serialized=true;a.hidden=false;}
+        if(texture){wand::Hp1ClassDefaultProperty p;p.name="Texture";p.object_path={"HPParticle","hp_fx","General",texture};a.serialized_properties.push_back(p);}
+        return a;
+    };
+    wand::Hp1ActorVisualCensus census;
+    census.actors={light(1,0,"CandleF",true),light(2,100,"CandleF",true),light(3,200,"CandleF",false),light(4,300,nullptr,true)};
+    Check(IsCandleSprite(census.actors[0])&&!IsCandleSprite(census.actors[2])&&!IsCandleSprite(census.actors[3]));
+    // A torch, a guessed wick, a PlainCandle flame at a sprite and one retail draws only as a mesh.
+    const std::array<float,3> at_sprite{0,.1F,0},alone{0,0,5};
+    std::vector<FlameEmitter> flames{{{9,9,9},1,2.4F},{{0,0,3},2,.32F},{at_sprite,3,.32F},{alone,4,.32F}};
+    const auto stats=PlaceCandleSprites(flames,{at_sprite,alone},census,{},0);
+    Check(stats.sprites==2&&stats.replaced==2&&stats.baked==1&&flames.size()==4);
+    Check(flames[0].scale==2.4F&&flames[0].sprite_m==0&&flames[1].position==alone&&flames[1].sprite_m==0);
+    Check(std::abs(flames[2].sprite_m-.64F)<1e-6F&&std::abs(flames[3].position[2]+2)<1e-5F);
+    // Maps without such lights lose the guessed wicks and keep the torches.
+    std::vector<FlameEmitter> none{{{9,9,9},1,2.4F},{{0,0,3},2,.32F}};
+    Check(PlaceCandleSprites(none,{},{},{},0).replaced==1&&none.size()==1);
+}
 
 std::vector<GpuVertex> TestCandle(float scale=1,float yaw=0){
     std::vector<GpuVertex> mesh(69);
@@ -132,6 +168,7 @@ void TestCandleRestoration(){
 }
 int main(){
     TestCandleRestoration();
+    TestCandleSprites();
     using hpvr::quest::fixtures::ChandelierWickPositions;
     const std::vector<Vertex> panel{
         {{-1,1,2},{0,0}},{{-1,-1,2},{0,1}},{{1,-1,2},{1,1}},

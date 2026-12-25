@@ -3,8 +3,10 @@
 #include "hpvr/quest_music_cache.h"
 
 #include <android/log.h>
+#if defined(__ANDROID__)
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -87,6 +89,11 @@ wand::Hp1PcmSound QuestAudio::DecodeMpeg(
         decoded.error = "invalid MPEG source";
         return decoded;
     }
+#if !defined(__ANDROID__)
+    // PCVR: the installer prepares every PCM cache; there is no runtime decoder.
+    decoded.error = "PCVR has no runtime MPEG Layer II decoder; re-run the installer";
+    return decoded;
+#else
     const char* mime = "audio/mpeg-L2";
     AMediaCodec* codec = AMediaCodec_createDecoderByType(mime);
     if (codec == nullptr) {
@@ -209,6 +216,40 @@ wand::Hp1PcmSound QuestAudio::DecodeMpeg(
     decoded.sample_rate = source.sample_rate;
     decoded.channel_count = source.channel_count;
     return decoded;
+#endif
+}
+
+std::vector<std::int16_t> QuestAudio::DecodeCachedMpeg(
+    const wand::Hp1MpegSound& source, const std::filesystem::path& cache_directory) {
+    // Private, owned-data PCM cache: the encoded-source checksum prevents
+    // accidentally playing a clip from another language/package revision.
+    std::uint32_t hash = 2166136261U;
+    for (const auto byte : source.encoded_bytes) hash = (hash ^ byte) * 16777619U;
+    std::ostringstream filename;
+    filename << source.object_name << '.' << std::hex << std::setfill('0')
+             << std::setw(8) << hash << ".s16";
+    const auto path = cache_directory / filename.str();
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (input) {
+        const auto size = input.tellg();
+        if (size > 960 && size <= 48000 * 2 * 180 && size % 2 == 0) {
+            std::vector<std::int16_t> samples(static_cast<std::size_t>(size) / 2U);
+            input.seekg(0);
+            input.read(reinterpret_cast<char*>(samples.data()), size);
+            if (input && std::ranges::any_of(samples, [](auto v) { return v != 0; })) {
+                __android_log_print(ANDROID_LOG_INFO, kAudioLogTag,
+                    "[hpvr.quest.audio.cache] status=PCM_READY clip=%s samples=%zu rate=48000",
+                    source.object_name.c_str(), samples.size());
+                return samples;
+            }
+        }
+    }
+    const auto decoded = DecodeMpeg(source);
+    auto samples = ResampleMono48k(decoded);
+    if (samples.empty()) __android_log_print(ANDROID_LOG_ERROR, kAudioLogTag,
+        "[hpvr.quest.audio.cache] status=MISSING_PCM clip=%s decoder=%s",
+        source.object_name.c_str(), decoded.error.c_str());
+    return samples;
 }
 
 bool QuestAudio::Configure(const wand::Hp1PcmSound& ambient,
@@ -226,36 +267,9 @@ bool QuestAudio::Configure(const wand::Hp1PcmSound& ambient,
     bean_cue_.Reset();
     card_cue_.Reset();card_sound_index_=std::numeric_limits<std::size_t>::max();
     card_appearance_cue_.Reset();card_appearance_index_=std::numeric_limits<std::size_t>::max();
+    cache_directory_ = cache_directory;
     const auto decode = [&cache_directory](const wand::Hp1MpegSound& source) {
-        // Private, owned-data PCM cache: the encoded-source checksum prevents
-        // accidentally playing a clip from another language/package revision.
-        std::uint32_t hash = 2166136261U;
-        for (const auto byte : source.encoded_bytes) hash = (hash ^ byte) * 16777619U;
-        std::ostringstream filename;
-        filename << source.object_name << '.' << std::hex << std::setfill('0')
-                 << std::setw(8) << hash << ".s16";
-        const auto path = cache_directory / filename.str();
-        std::ifstream input(path, std::ios::binary | std::ios::ate);
-        if (input) {
-            const auto size = input.tellg();
-            if (size > 960 && size <= 48000 * 2 * 180 && size % 2 == 0) {
-                std::vector<std::int16_t> samples(static_cast<std::size_t>(size) / 2U);
-                input.seekg(0);
-                input.read(reinterpret_cast<char*>(samples.data()), size);
-                if (input && std::ranges::any_of(samples, [](auto v) { return v != 0; })) {
-                    __android_log_print(ANDROID_LOG_INFO, kAudioLogTag,
-                        "[hpvr.quest.audio.cache] status=PCM_READY clip=%s samples=%zu rate=48000",
-                        source.object_name.c_str(), samples.size());
-                    return samples;
-                }
-            }
-        }
-        const auto decoded = DecodeMpeg(source);
-        auto samples = ResampleMono48k(decoded);
-        if (samples.empty()) __android_log_print(ANDROID_LOG_ERROR, kAudioLogTag,
-            "[hpvr.quest.audio.cache] status=MISSING_PCM clip=%s decoder=%s",
-            source.object_name.c_str(), decoded.error.c_str());
-        return samples;
+        return DecodeCachedMpeg(source, cache_directory);
     };
     auto ambient_samples = ResampleMono48k(ambient);
     auto wand_trace_samples = decode(wand_trace);
@@ -283,8 +297,13 @@ bool QuestAudio::Configure(const wand::Hp1PcmSound& ambient,
         "[hpvr.quest.audio.dialogue] clips=%zu samples=%zu rate=48000",
         dialogue_samples.size(), dialogue_sample_count);
     if (ambient_samples.empty() || hit_samples.empty() ||
-        dialogue_samples.empty() ||
-        std::ranges::any_of(dialogue_samples,[](const auto& clip){return clip.empty();})) return false;
+        dialogue_samples.empty()) return false;
+    // A few undecoded lines stay silent (their cues end at once); a bank that is mostly
+    // missing means the audio was never prepared, which the load error has to say.
+    const auto silent=static_cast<std::size_t>(std::ranges::count_if(dialogue_samples,[](const auto& clip){return clip.empty();}));
+    if(silent!=0)__android_log_print(ANDROID_LOG_ERROR,kAudioLogTag,"[hpvr.quest.audio.dialogue] status=%s silent=%zu of=%zu",
+        silent*4>dialogue_samples.size()?"REJECTED":"PARTIAL",silent,dialogue_samples.size());
+    if(silent*4>dialogue_samples.size())return false;
     // Missing optional audio stays explicitly unavailable, never a successful
     // one-sample silent clip. Ambient rendering remains usable for diagnostics.
     ambient_ = std::move(ambient_samples);
@@ -302,7 +321,7 @@ bool QuestAudio::Configure(const wand::Hp1PcmSound& ambient,
     spell_cast_cursor_.store(kIdleCursor, std::memory_order_release);
     incantation_cursor_.store(kIdleCursor, std::memory_order_release);
     spell_hit_cursor_.store(kIdleCursor, std::memory_order_release);
-    dialogue_cursor_.store(kIdleCursor, std::memory_order_release);
+    StopDialogue();
     dialogue_index_.store(std::numeric_limits<std::uint32_t>::max(),
                           std::memory_order_release);
     wand_drawing_.store(false, std::memory_order_release);
@@ -324,7 +343,7 @@ bool QuestAudio::ConfigureScrollPickup(const wand::Hp1PcmSound& source){
     scroll_sound_index_=dialogue_.size();dialogue_.push_back(std::move(samples));return true;
 }
 void QuestAudio::PlayScrollPickup(){
-    if(scroll_sound_index_<dialogue_.size())(void)PlayWorldEffect(scroll_sound_index_,.85F);
+    if(scroll_sound_index_<dialogue_.size())(void)PlayWorldEffect(scroll_sound_index_,.85F,effect_mix::Priority::interface);
 }
 bool QuestAudio::ConfigureCardPickup(std::size_t index){
     if(stream_||index>=dialogue_.size()||dialogue_[index].empty())return false;
@@ -340,27 +359,62 @@ bool QuestAudio::ConfigureMusic(const std::vector<wand::Hp1MpegSound>& sources,
                                const std::filesystem::path& cache) {
     if(stream_)return false;
     std::string error;
-    if(!LoadQuestMusicCache(sources,cache,&music_,&error)){
+    std::vector<std::string> missing;
+    if(!LoadQuestMusicCache(sources,cache,&music_,&error,&missing)){
         __android_log_print(ANDROID_LOG_ERROR,kAudioLogTag,
             "[hpvr.quest.music] status=REJECTED requested=%zu error=%s",
             sources.size(),error.c_str());
         return false;
     }
-    music_current_=~0U;
-    music_cursor_=0;
+    for(const auto& why:missing)
+        __android_log_print(ANDROID_LOG_ERROR,kAudioLogTag,"[hpvr.quest.music] status=TRACK_SILENT error=%s",why.c_str());
+    music_pump_.Reset();
     __android_log_print(ANDROID_LOG_INFO,kAudioLogTag,
         "[hpvr.quest.music] status=READY tracks=%zu channels=2 rate=48000",music_.size());
     return true;
 }
-void QuestAudio::SelectMusic(unsigned index){music_requested_.store(index,std::memory_order_release);}
+void QuestAudio::SelectMusic(unsigned index,bool loop,world_audio::MusicTransition transition){
+    // Every selection resets the MusicEvent extras; the
+    // world-audio runtime reapplies its boost gain on the next frame.
+    music_gain_.store(1,std::memory_order_relaxed);
+    music_pump_.Request(index,loop,transition);
+    __android_log_print(ANDROID_LOG_INFO,kAudioLogTag,"[hpvr.quest.music] status=SELECT track=%d loop=%d transition=%d",
+        index==music::kNoSong?-1:static_cast<int>(index),loop?1:0,static_cast<int>(transition));
+}
 void QuestAudio::SetAmbientLoopGain(float gain){
     ambient_loop_gain_.store(std::isfinite(gain)?std::clamp(gain,0.0F,1.0F):0.0F,std::memory_order_relaxed);
+}
+bool QuestAudio::ConfigureAmbientLoops(const std::vector<wand::Hp1PcmSound>& pcm,
+                                       const std::vector<wand::Hp1MpegSound>& mpeg,
+                                       const std::filesystem::path& cache_directory){
+    if(stream_!=nullptr||pcm.size()>kMaximumAmbientLoops||pcm.size()!=mpeg.size())return false;
+    std::array<std::vector<std::int16_t>,kMaximumAmbientLoops> decoded{};
+    std::size_t ready=0;
+    for(std::size_t i=0;i<pcm.size();++i){
+        // MPEG loops read the installer's PCM cache first (same key as Configure);
+        // an undecodable loop stays empty and only its own emitters go silent.
+        decoded[i]=pcm[i].status==wand::Hp1ProfileStatus::ok?ResampleMono48k(pcm[i]):DecodeCachedMpeg(mpeg[i],cache_directory);
+        if(!decoded[i].empty())++ready;
+    }
+    extra_ambient_=std::move(decoded);extra_ambient_count_=pcm.size();
+    for(std::size_t i=0;i<kMaximumAmbientLoops;++i){extra_ambient_cursor_[i]=0;extra_ambient_gain_[i].store(0,std::memory_order_relaxed);}
+    __android_log_print(ANDROID_LOG_INFO,kAudioLogTag,"[hpvr.quest.audio.ambient] status=%s extra_loops=%zu missing=%zu",
+        ready==pcm.size()?"READY":"PARTIAL",ready,pcm.size()-ready);
+    return ready!=0;
+}
+bool QuestAudio::AmbientLoopReady(std::size_t loop) const noexcept{
+    return loop>=1&&loop<=extra_ambient_count_&&!extra_ambient_[loop-1].empty();
+}
+void QuestAudio::SetAmbientLoopGain(std::size_t loop,float gain){
+    if(loop==0){SetAmbientLoopGain(gain);return;}
+    if(loop>kMaximumAmbientLoops)return;
+    extra_ambient_gain_[loop-1].store(std::isfinite(gain)?std::clamp(gain,0.0F,1.0F):0.0F,std::memory_order_relaxed);
 }
 void QuestAudio::SetPresentationAudio(bool ambient,bool paused){
     ambient_enabled_.store(ambient,std::memory_order_release);
     narrative_paused_.store(paused,std::memory_order_release);
 }
-void QuestAudio::StopDialogue(){dialogue_cursor_.store(kIdleCursor,std::memory_order_release);}
+void QuestAudio::StopDialogue(){dialogue_cursor_.store(kIdleCursor,std::memory_order_release);under_dialogue_cursor_.store(kIdleCursor,std::memory_order_release);}
 
 bool QuestAudio::Start() {
     if (!IsConfigured()) return false;
@@ -401,8 +455,16 @@ bool QuestAudio::Start() {
 }
 
 void QuestAudio::Stop() {
+    if (stream_ != nullptr) {
+        const auto stats = effects_.Stats();
+        __android_log_print(ANDROID_LOG_INFO, kAudioLogTag,
+            "[hpvr.quest.audio.effects] voices=%zu started=%llu merged=%llu stolen=%llu dropped=%llu overflowed=%llu",
+            effect_mix::kVoiceCount, static_cast<unsigned long long>(stats.started),
+            static_cast<unsigned long long>(stats.merged), static_cast<unsigned long long>(stats.stolen),
+            static_cast<unsigned long long>(stats.dropped), static_cast<unsigned long long>(stats.overflowed));
+    }
     wand_drawing_.store(false, std::memory_order_release);
-    dialogue_cursor_.store(kIdleCursor, std::memory_order_release);
+    StopDialogue();
     if (stream_ == nullptr) {bean_cue_.Reset();card_cue_.Reset();card_appearance_cue_.Reset();return;}
     AAudioStream_requestStop(stream_);
     AAudioStream_close(stream_);
@@ -424,28 +486,88 @@ void QuestAudio::PlayBasicCast() {
 }
 void QuestAudio::PlaySpellCast(bool speak_flipendo) {
     spell_cast_cursor_.store(0, std::memory_order_release);
+    incantation_cursor_.store(kIdleCursor, std::memory_order_release);
+    incantation_clip_.store(std::numeric_limits<std::uint32_t>::max(), std::memory_order_release);
     incantation_cursor_.store(speak_flipendo?0:kIdleCursor, std::memory_order_release);
+}
+bool QuestAudio::PlaySpellCastWithIncantation(const std::size_t dialogue_index) {
+    if (dialogue_index >= dialogue_.size() || dialogue_[dialogue_index].empty() ||
+        dialogue_index >= std::numeric_limits<std::uint32_t>::max()) return false;
+    spell_cast_cursor_.store(0, std::memory_order_release);
+    // Park the channel before switching its source so the mixer never reads
+    // a new clip at the old position.
+    incantation_cursor_.store(kIdleCursor, std::memory_order_release);
+    incantation_clip_.store(static_cast<std::uint32_t>(dialogue_index), std::memory_order_release);
+    incantation_cursor_.store(0, std::memory_order_release);
+    return true;
 }
 
 void QuestAudio::PlaySpellHit() {
     spell_hit_cursor_.store(0, std::memory_order_release);
 }
 
+// ---- Pooled effect mixer ------------------------------------
 bool QuestAudio::PlayWorldEffect(std::size_t index,float gain){
-    if(index>=dialogue_.size()||effect_cursor_.load(std::memory_order_acquire)!=kIdleCursor)return false;
-    effect_index_.store(static_cast<unsigned>(index),std::memory_order_relaxed);
-    effect_gain_.store(std::clamp(gain,0.0F,1.0F),std::memory_order_relaxed);
-    effect_cursor_.store(0,std::memory_order_release);return true;
+    return PlayWorldEffect(index,gain,index<effect_priorities_.size()?effect_priorities_[index]:effect_mix::Priority::gameplay);
 }
+bool QuestAudio::PlayWorldEffect(std::size_t index,float gain,effect_mix::Priority priority,effect_mix::EffectSource source){
+    if(index>=dialogue_.size()||index>std::numeric_limits<std::uint32_t>::max())return false;
+    effect_mix::EffectRequest request;
+    request.bank=effect_mix::kGameplayBank;request.clip=static_cast<std::uint32_t>(index);
+    request.gain=gain;request.priority=priority;request.source=source.actor;request.slot=source.slot;
+    return effects_.Submit(request);
+}
+// PlaySound(..., Pitch): the pooled mixer steps a fractional cursor.
+// The emitter is the actor and its UE1 slot, as in PlayWorldEffectFrom.
+bool QuestAudio::PlayWorldEffectPitched(std::size_t index,float gain,float pitch,effect_mix::EffectSource source){
+    if(index>=dialogue_.size()||index>std::numeric_limits<std::uint32_t>::max())return false;
+    effect_mix::EffectRequest request;
+    request.bank=effect_mix::kGameplayBank;request.clip=static_cast<std::uint32_t>(index);
+    request.gain=gain;request.pitch=pitch;request.source=source.actor;request.slot=source.slot;
+    request.priority=index<effect_priorities_.size()?effect_priorities_[index]:effect_mix::Priority::gameplay;
+    return effects_.Submit(request);
+}
+bool QuestAudio::PlayWorldEffectFrom(std::size_t index,float gain,effect_mix::EffectSource source){
+    return PlayWorldEffect(index,gain,index<effect_priorities_.size()?effect_priorities_[index]:effect_mix::Priority::gameplay,source);
+}
+bool QuestAudio::PlayWorldEffectAt(std::size_t index,float volume,const std::array<float,3>& position,float radius_m,
+                                   effect_mix::Priority priority,effect_mix::EffectSource source,float pitch){
+    if(index>=dialogue_.size()||index>std::numeric_limits<std::uint32_t>::max())return false;
+    effect_mix::EffectRequest request;
+    request.bank=effect_mix::kGameplayBank;request.clip=static_cast<std::uint32_t>(index);
+    request.gain=volume;request.priority=priority;request.positional=true;request.position=position;request.radius_m=radius_m;
+    request.source=source.actor;request.slot=source.slot;request.pitch=pitch;
+    return effects_.Submit(request);
+}
+bool QuestAudio::StopWorldEffect(effect_mix::EffectSource source){
+    effect_mix::EffectRequest request;request.stop=true;request.source=source.actor;request.slot=source.slot;
+    return effects_.Submit(request);
+}
+void QuestAudio::SetEffectPriority(std::size_t index,effect_mix::Priority priority){
+    if(index>=dialogue_.size())return;
+    if(effect_priorities_.size()<dialogue_.size())effect_priorities_.resize(dialogue_.size(),effect_mix::Priority::gameplay);
+    effect_priorities_[index]=priority;
+}
+void QuestAudio::SetEffectListener(const std::array<float,3>& listener){effects_.SetListener(listener);}
+void QuestAudio::ClearEffects(){effects_.Clear();}
 void QuestAudio::PlayBeanPickup(){
     bean_cue_.Request();
 }
-bool QuestAudio::PlayDialogue(const std::size_t index) {
+bool QuestAudio::PlayDialogue(const std::size_t index, const bool over) {
     if (index >= dialogue_.size() || dialogue_[index].empty() ||
         index > std::numeric_limits<std::uint32_t>::max()) return false;
+    const auto playing = dialogue_cursor_.load(std::memory_order_acquire);
+    const bool keep = over && playing != kIdleCursor && dialogue_index_.load(std::memory_order_acquire) != index;
+    under_dialogue_cursor_.store(kIdleCursor, std::memory_order_release);
+    if (keep) {
+        under_dialogue_index_.store(dialogue_index_.load(std::memory_order_acquire), std::memory_order_release);
+        dialogue_cursor_.store(kIdleCursor, std::memory_order_release);
+        under_dialogue_cursor_.store(playing, std::memory_order_release);
+    }
     dialogue_index_.store(static_cast<std::uint32_t>(index),
                           std::memory_order_release);
     dialogue_cursor_.store(0, std::memory_order_release);
+    dialogue_starts_.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
 
@@ -455,6 +577,8 @@ float QuestAudio::DialogueDurationSeconds(const std::size_t index) const {
            static_cast<float>(kOutputRate);
 }
 bool QuestAudio::DialogueFinished(std::size_t index) const {
+    if (under_dialogue_index_.load(std::memory_order_acquire)==index &&
+        under_dialogue_cursor_.load(std::memory_order_acquire)!=kIdleCursor) return false;
     return dialogue_index_.load(std::memory_order_acquire)!=index ||
         dialogue_cursor_.load(std::memory_order_acquire)==kIdleCursor;
 }
@@ -468,6 +592,61 @@ bool QuestAudio::IsConfigured() const noexcept {
 }
 
 bool QuestAudio::IsRunning() const noexcept { return stream_ != nullptr; }
+
+// ---- World one-shots, positional loops, music extras ----
+bool QuestAudio::ConfigureWorldAudio(const std::vector<world_audio::WorldSoundClip>& events,
+                                     const std::vector<world_audio::WorldSoundClip>& loops){
+    if(stream_)return false;
+    const auto decode=[this](const world_audio::WorldSoundClip& clip){
+        if(clip.pcm.status==wand::Hp1ProfileStatus::ok)return ResampleMono48k(clip.pcm);
+        // Same PCM cache as the dialogue clips (PCVR has no decoder).
+        if(!cache_directory_.empty())return DecodeCachedMpeg(clip.mpeg,cache_directory_);
+        return ResampleMono48k(DecodeMpeg(clip.mpeg));
+    };
+    std::vector<std::vector<std::int16_t>> decoded_events,decoded_loops;
+    std::size_t silent=0;
+    for(const auto& clip:events){decoded_events.push_back(decode(clip));silent+=decoded_events.back().empty();}
+    for(const auto& clip:loops){decoded_loops.push_back(decode(clip));silent+=decoded_loops.back().empty();}
+    world_events_=std::move(decoded_events);world_loops_=std::move(decoded_loops);
+    effects_.Reset();  // no stream yet, so the owner may reset
+    for(auto& slot:ambient_slots_){slot.loop.store(world_audio::kNoAmbientSound,std::memory_order_relaxed);
+        slot.gain.store(0,std::memory_order_relaxed);slot.pitch.store(1,std::memory_order_relaxed);slot.playing=world_audio::kNoAmbientSound;slot.current=0;slot.cursor=0;}
+    __android_log_print(ANDROID_LOG_INFO,kAudioLogTag,
+        "[hpvr.quest.world_audio] status=CONFIGURED events=%zu loops=%zu undecoded=%zu voices=%zu ambient_voices=%zu",
+        world_events_.size(),world_loops_.size(),silent,effect_mix::kVoiceCount,ambient_slots_.size());
+    return true;
+}
+bool QuestAudio::PlayWorldEvent(std::uint32_t clip,float gain,effect_mix::Priority priority,effect_mix::EffectSource source){
+    if(clip>=world_events_.size()||world_events_[clip].empty())return false;
+    effect_mix::EffectRequest request;
+    request.bank=effect_mix::kWorldBank;request.clip=clip;request.gain=gain;request.priority=priority;
+    request.source=source.actor;request.slot=source.slot;
+    return effects_.Submit(request);
+}
+bool QuestAudio::PlayWorldEventAt(std::uint32_t clip,float volume,const std::array<float,3>& position,float radius_m,
+                                  float scale,effect_mix::Priority priority,effect_mix::EffectSource source){
+    if(clip>=world_events_.size()||world_events_[clip].empty())return false;
+    effect_mix::EffectRequest request;
+    request.bank=effect_mix::kWorldBank;request.clip=clip;request.gain=volume;request.priority=priority;
+    request.source=source.actor;request.slot=source.slot;
+    request.positional=true;request.position=position;request.radius_m=radius_m;request.scale=scale;
+    return effects_.Submit(request);
+}
+void QuestAudio::SetAmbientVoice(std::size_t voice,std::uint32_t loop,float gain,float pitch){
+    if(voice>=ambient_slots_.size())return;
+    ambient_slots_[voice].pitch.store(std::isfinite(pitch)?std::clamp(pitch,0.05F,4.0F):1.0F,std::memory_order_relaxed);
+    ambient_slots_[voice].loop.store(loop<world_loops_.size()?loop:world_audio::kNoAmbientSound,std::memory_order_relaxed);
+    ambient_slots_[voice].gain.store(std::isfinite(gain)?std::clamp(gain,0.0F,1.0F):0.0F,std::memory_order_relaxed);
+}
+void QuestAudio::SetMusicGain(float gain){
+    music_gain_.store(std::isfinite(gain)?std::clamp(gain,0.0F,music::kMaximumBoost):1.0F,std::memory_order_relaxed);
+}
+bool QuestAudio::MusicFinished() const{return music_pump_.Finished();}
+void QuestAudio::SelectReverb(int preset){
+    if(preset==reverb_.selected())return;
+    reverb_.Select(preset);
+    __android_log_print(ANDROID_LOG_INFO,kAudioLogTag,"[hpvr.quest.reverb] preset=%d",preset);
+}
 
 aaudio_data_callback_result_t QuestAudio::DataCallback(
     AAudioStream*, void* const user_data, void* const audio_data,
@@ -484,11 +663,21 @@ aaudio_data_callback_result_t QuestAudio::Render(
     bean_cue_.BeginBlock();
     card_cue_.BeginBlock();
     card_appearance_cue_.BeginBlock();
+    const auto effect_banks=EffectBanks();
+    effects_.BeginBlock(effect_banks);  // allocate this block's requests
     for (std::int32_t frame = 0; frame < frame_count; ++frame) {
         const bool paused=narrative_paused_.load(std::memory_order_acquire);
         float mixed = ambient_enabled_.load(std::memory_order_acquire) && !paused
             ? static_cast<float>(ambient_[ambient_cursor_])*kAmbientGain*ambient_loop_gain_.load(std::memory_order_relaxed) : 0.0F;
         ambient_cursor_ = (ambient_cursor_ + 1) % ambient_.size();
+        for (std::size_t loop = 0; loop < extra_ambient_count_; ++loop) {
+            const auto& samples = extra_ambient_[loop];
+            if (samples.empty()) continue;
+            if (ambient_enabled_.load(std::memory_order_relaxed) && !paused)
+                mixed += static_cast<float>(samples[extra_ambient_cursor_[loop]]) * kAmbientGain *
+                         extra_ambient_gain_[loop].load(std::memory_order_relaxed);
+            extra_ambient_cursor_[loop] = (extra_ambient_cursor_[loop] + 1) % samples.size();
+        }
         if (!wand_trace_.empty() && wand_drawing_.load(std::memory_order_acquire)) {
             mixed += static_cast<float>(wand_trace_[wand_trace_cursor_]) *
                      kWandTraceGain;
@@ -515,17 +704,36 @@ aaudio_data_callback_result_t QuestAudio::Render(
         mix_one_shot(wand_start_, wand_start_cursor_, kWandStartGain);
         mix_one_shot(spell_cast_, spell_cast_cursor_, kSpellCastGain);
         mix_one_shot(basic_cast_, basic_cast_cursor_, kSpellCastGain);
-        mix_one_shot(incantation_, incantation_cursor_, kIncantationGain);
+        const auto incantation_clip = incantation_clip_.load(std::memory_order_acquire);
+        mix_one_shot(incantation_clip < dialogue_.size() ? dialogue_[incantation_clip] : incantation_,
+                     incantation_cursor_, kIncantationGain);
         mix_one_shot(spell_hit_, spell_hit_cursor_, kSpellHitGain);
-        const auto effect_index=effect_index_.load(std::memory_order_acquire);
-        if(!paused&&ambient_enabled_.load(std::memory_order_relaxed)&&effect_index<dialogue_.size())
-            mix_one_shot(dialogue_[effect_index],effect_cursor_,effect_gain_.load(std::memory_order_relaxed));
         if(!paused&&ambient_enabled_.load(std::memory_order_relaxed)&&bean_sound_index_<dialogue_.size())
             mixed+=static_cast<float>(bean_cue_.NextSample(dialogue_[bean_sound_index_]))*.85F;
         if(!paused&&ambient_enabled_.load(std::memory_order_relaxed)&&card_sound_index_<dialogue_.size())
             mixed+=static_cast<float>(card_cue_.NextSample(dialogue_[card_sound_index_]))*.9F;
         if(card_appearance_index_<dialogue_.size()&&!paused&&ambient_enabled_.load(std::memory_order_relaxed))
             mixed+=static_cast<float>(card_appearance_cue_.NextSample(dialogue_[card_appearance_index_]))*.85F;
+        // Every gameplay and world one-shot on the pooled mixer.
+        // Paused presentation freezes the voices, as the old effect cursor did.
+        const bool world_audible=!paused&&ambient_enabled_.load(std::memory_order_relaxed);
+        if(world_audible)mixed+=effects_.NextSample(effect_banks);
+        // positional loops.
+        for(auto& slot:ambient_slots_){
+            const auto loop=slot.loop.load(std::memory_order_relaxed);
+            // Change loops only after the old one faded out (no click).
+            if(loop!=slot.playing&&slot.current<=0.0005F){slot.playing=loop;slot.cursor=0;slot.current=0;}
+            const float target=world_audible&&loop==slot.playing?slot.gain.load(std::memory_order_relaxed):0.0F;
+            slot.current+=(target-slot.current)*(1.0F/480.0F);
+            if(slot.playing>=world_loops_.size()||world_loops_[slot.playing].empty()||slot.current<=0.00001F)continue;
+            const auto& source=world_loops_[slot.playing];
+            // SoundPitch: fractional cursor, linear between samples, wrapping at the loop end.
+            if(slot.cursor>=static_cast<double>(source.size()))slot.cursor=std::fmod(slot.cursor,static_cast<double>(source.size()));
+            const auto at=static_cast<std::size_t>(slot.cursor);
+            const auto from=static_cast<float>(source[at]),to=static_cast<float>(source[at+1<source.size()?at+1:0]);
+            mixed+=(from+(to-from)*static_cast<float>(slot.cursor-static_cast<double>(at)))*kAmbientGain*slot.current;
+            slot.cursor+=slot.pitch.load(std::memory_order_relaxed);
+        }
         const auto dialogue_position =
             dialogue_cursor_.load(std::memory_order_acquire);
         if (dialogue_position != kIdleCursor && !paused) {
@@ -545,17 +753,19 @@ aaudio_data_callback_result_t QuestAudio::Render(
                     std::memory_order_release);
             }
         }
-        const auto requested=music_requested_.load(std::memory_order_acquire);
-        if(requested!=music_current_){music_current_=requested;music_cursor_=0;}
+        if (const auto under = under_dialogue_cursor_.load(std::memory_order_acquire); under != kIdleCursor && !paused) {
+            const auto line = under_dialogue_index_.load(std::memory_order_acquire);
+            const bool live = line < dialogue_.size() && under < dialogue_[line].size();
+            if (live) mixed += static_cast<float>(dialogue_[line][under]) * 0.92F;
+            under_dialogue_cursor_.store(live && under + 1U < dialogue_[line].size() ? under + 1U : kIdleCursor, std::memory_order_release);
+        }
         float left=mixed,right=mixed;
-        if(music_current_<music_.size() && !paused){
-            const auto& music=music_[music_current_];
-            if(music_cursor_+1>=music.size() && music_current_!=2)music_cursor_=0;
-            const float gain=dialogue_position!=kIdleCursor?0.16F:0.32F;
-            if(music_cursor_+1<music.size()){
-                left+=music[music_cursor_]*gain;right+=music[music_cursor_+1]*gain;
-                music_cursor_+=2;
-            }
+        reverb_.Process(mixed,left,right);  // every sound but the music, as the driver's sample bus
+        // A paused presentation freezes the track and its hand-off.
+        float music_left=0,music_right=0;
+        if(!paused&&music_pump_.Frame(music_,music_left,music_right)){
+            const float gain=(dialogue_position!=kIdleCursor?0.16F:0.32F)*music_gain_.load(std::memory_order_relaxed);
+            left+=music_left*gain;right+=music_right*gain;
         }
         output[frame * 2] = ClampSample(left);
         output[frame * 2 + 1] = ClampSample(right);

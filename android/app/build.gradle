@@ -17,8 +17,8 @@ android {
         applicationId 'io.github.hpvr.quest'
         minSdk 32
         targetSdk 35
-        versionCode 86
-        versionName '0.1.4.1'
+        versionCode 101
+        versionName '0.9.0'
 
         ndk {
             abiFilters 'arm64-v8a'
@@ -59,7 +59,7 @@ android {
             minifyEnabled false
             externalNativeBuild {
                 cmake {
-                    arguments '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DHPVR_VOICE_DIAGNOSTICS=OFF'
+                    arguments '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DHPVR_VOICE_DIAGNOSTICS=OFF', '-DHPVR_DEVELOPER_MAPS=ON'
                 }
             }
         }
