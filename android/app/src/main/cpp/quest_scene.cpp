@@ -2090,6 +2090,7 @@ struct JumpMotion {
     std::array<float,2> air{};  // horizontal velocity in the air (m/s, x/z); kept without input (see kJumpAirAccelMps2)
     bool air_set=false;         // `air` taken from the walk at take-off
     std::array<float,2> base_air{};  // Base.Velocity (x/z, m/s), added to `air` at the first air step
+    bool off_rim=false;  // left a ledge end by RimFall: that rim does not take him back
 };
 // UE1 physFalling lands a pawn whose fall is stopped between two surfaces that
 // both face up (the "ditch" rule: processLanded although neither is a floor). Such a pawn stands there:
@@ -2151,13 +2152,50 @@ bool StartJump(const std::vector<CollisionTriangle>& triangles,const std::array<
 // A walk-off fall (no jump pressed) starts at the edge Harry stepped off. WEDGE_RETURN takes him back
 // there: the last spot he stood on, on this side of every door and trigger, like the start of a jump.
 JumpMotion WalkOffFall(const std::array<float,3>& edge){return {true,0,0,edge};}
+// See FallsFromBlockedRim.
+constexpr float kRimSquareContact=.6F;  // a contact met more squarely than this stops Harry instead of turning him
+constexpr float kRimTrialSeconds=1.F;
+constexpr float kRimRetrySeconds=.2F;  // a refused fall is not tried again on every frame of a held push
+constexpr float kRimPushSeconds=.25F;  // the rim holds him this long against the stick, so he can still jump off it
+// He leaves with the speed of his push, as a jump does: letting the stick go right after the slip changes nothing.
+JumpMotion RimFall(const std::array<float,3>& edge,const std::array<float,3>& request,float seconds){
+    auto fall=WalkOffFall(edge);fall.off_rim=true;
+    if(seconds>.001F){fall.air={request[0]/seconds,request[2]/seconds};fall.air_set=true;}
+    return fall;
+}
 // WEDGE_RETURN puts Harry at the jump or walk-off start only where he can stand (the StartJump stance, no
-// wall in the capsule). Anything else takes the full checkpoint restore (BeginChallengeDeath) instead.
+// wall in the capsule), or at the nearest such spot (WedgeReturnSpot). Anything else takes the full checkpoint restore
+// (BeginChallengeDeath) instead.
 bool WedgeReturnStandable(const std::vector<CollisionTriangle>& triangles,const std::array<float,3>& p){
     float floor;
     if(!FindCollisionGroundHeight(triangles,p[0],p[2],p[1]-kPlayerCapsuleHalfHeightMeters,&floor))return false;
     const float gap=p[1]-kPlayerCapsuleHalfHeightMeters-floor;
     return (std::abs(gap)<=0.08F||(gap>0.08F&&CylinderFootprintSupport(triangles,p)))&&!OverlapsCollisionWall(triangles,p);
+}
+// `start` itself, or the nearest standable spot within half a metre on the same floor: a lift may have come to where Harry
+// jumped (Lev3_Lumos LoopMover0). `fixed`: the triangles that belong to no mover; none of their walls may lie between, and
+// the spot is not inside a mover (a line out of a closed body crosses its walls an odd number of times).
+bool WedgeReturnSpot(const std::vector<CollisionTriangle>& triangles,std::size_t fixed,const std::array<float,3>& start,std::array<float,3>* spot){
+    *spot=start;
+    if(WedgeReturnStandable(triangles,start))return true;
+    const std::vector<CollisionTriangle> level(triangles.begin(),triangles.begin()+static_cast<std::ptrdiff_t>(std::min(fixed,triangles.size())));
+    const float foot=start[1]-kPlayerCapsuleHalfHeightMeters;
+    const auto inside_mover=[&](const std::array<float,3>& at){
+        const auto odd=[&](const std::array<float,3>& way){const auto end=AddVector(at,way);unsigned walls=0;
+            for(std::size_t i=level.size();i<triangles.size();++i)walls+=SegmentCrossesWall({triangles[i]},at,end);
+            return walls%2==1;};
+        return odd({60.F,0,.37F})&&odd({.37F,0,60.F});
+    };
+    for(int ring=1;ring<=5;++ring)for(int side=0;side<8;++side){
+        const float angle=float(side)*.78539816F,reach=float(ring)*.1F;float floor=0;
+        std::array<float,3> at{start[0]+reach*std::cos(angle),start[1],start[2]+reach*std::sin(angle)};
+        if(!FindCollisionGroundHeight(triangles,at[0],at[2],foot,&floor)||std::abs(floor-foot)>.08F)continue;
+        const std::array<float,3> low{0,.35F-kPlayerCapsuleHalfHeightMeters,0};
+        if(SegmentCrossesWall(level,start,at)||SegmentCrossesWall(level,AddVector(start,low),AddVector(at,low)))continue;
+        at[1]=floor+kPlayerCapsuleHalfHeightMeters;
+        if(WedgeReturnStandable(triangles,at)&&!inside_mover(at)){*spot=at;return true;}
+    }
+    return false;
 }
 bool StepJump(const std::vector<CollisionTriangle>& triangles,JumpMotion& jump,const std::array<float,3>& current,
               const std::array<float,3>& request,float seconds,LocomotionMove* output){
@@ -2210,6 +2248,9 @@ bool StepJump(const std::vector<CollisionTriangle>& triangles,JumpMotion& jump,c
         at[1]+=contact-floor;return contact>floor+kGroundContactEpsilonMeters&&!blocked(at);};
     const int steps=std::max(1,static_cast<int>(std::ceil(dt/0.008F)));
     for(int i=0;i<steps&&jump.active;++i){const auto substep_from=p;
+        // The round bottom still touches the rim he left (RimFall) for one radius of the drop: resting on it again would
+        // only repeat the fall. A floor under the axis always holds him.
+        const bool past_rim=jump.off_rim&&!Wedged(jump)&&p[1]>jump.safe_origin[1]-kPlayerCapsuleRadiusMeters;
         const float h=dt/steps;const float dy=jump.velocity*h-0.5F*kJumpGravityMps2*h*h;jump.velocity-=kJumpGravityMps2*h;
         auto next=p;next[1]+=dy;
         if(dy<0){
@@ -2224,7 +2265,7 @@ bool StepJump(const std::vector<CollisionTriangle>& triangles,JumpMotion& jump,c
             // A straight drop beside a tread meets its riser before the
             // axis meets a floor. Rest on that tread instead of hanging until FALL_WATCHDOG.
             float floor,contact=-std::numeric_limits<float>::infinity();const float foot=p[1]-kPlayerCapsuleHalfHeightMeters;auto rest=p;
-            if(dy<0&&FindCollisionGroundHeight(triangles,p[0],p[2],foot,&floor,kStageGroundSearchUpMeters,&contact)&&floor>=foot-.05F&&floor<=foot+.16F&&
+            if(dy<0&&!past_rim&&FindCollisionGroundHeight(triangles,p[0],p[2],foot,&floor,kStageGroundSearchUpMeters,&contact)&&floor>=foot-.05F&&floor<=foot+.16F&&
                (rest[1]=floor+kPlayerCapsuleHalfHeightMeters,stands(rest,floor,contact))){
                 next=rest;jump.active=false;++output->grounded_substeps;
             }else if(!jump.active||dy>=0||!slide_off(p,next))next=p;
@@ -2239,7 +2280,7 @@ bool StepJump(const std::vector<CollisionTriangle>& triangles,JumpMotion& jump,c
                 // Capsule contact with a landing lip can precede center-point
                 // floor contact. Resolve a small step while descending.
                 float floor,contact=-std::numeric_limits<float>::infinity();const float foot=next[1]-kPlayerCapsuleHalfHeightMeters;
-                if(jump.velocity<=0&&FindCollisionGroundHeight(triangles,next[0],next[2],foot,&floor,kStageGroundSearchUpMeters,&contact)&&
+                if(jump.velocity<=0&&!past_rim&&FindCollisionGroundHeight(triangles,next[0],next[2],foot,&floor,kStageGroundSearchUpMeters,&contact)&&
                    floor>=foot&&floor-foot<=0.16F){
                     next[1]=floor+kPlayerCapsuleHalfHeightMeters;
                     if(stands(next,floor,contact)){
@@ -2268,6 +2309,38 @@ bool StepJump(const std::vector<CollisionTriangle>& triangles,JumpMotion& jump,c
     const bool moving=dt>0&&std::hypot(p[0]-current[0],p[2]-current[2])>kJumpWedgeMovingMetersPerSecond*dt;
     jump.elapsed=Wedged(jump)?0.F:jump.elapsed+dt;jump.wedged_for=Wedged(jump)&&!moving?jump.wedged_for+dt:0.F;
     output->displacement=SubtractVector(p,current);return true;
+}
+// A walk refused while Harry leaves a ledge: only its rim still holds the round bottom (no floor at the axis within 8 cm of
+// the feet) and the next step has no floor, or a lower one. Something beside or above him (the flared top of the
+// Lev4_Sneak2 pillar at Mover 6481) touches him there, so the walk-off rule, which wants a clear step, never fires and he
+// hung in the air until he walked back. Retail slides along such a contact, leaves the rim and falls. He falls where he
+// stands; StepJump slides him past the contact. Walking square into a wall across a gap is not that case: retail stops
+// him there, still on the ledge. Nor is a gap he does not fit through: the fall is tried first (`seconds` a step) and has
+// to land or drop him his whole height.
+bool FallsFromBlockedRim(const std::vector<CollisionTriangle>& triangles,const std::array<float,3>& p,
+                         const std::array<float,3>& request,const LocomotionMove& move,float seconds){
+    const float asked=std::hypot(request[0],request[2]);
+    if(!(seconds>.001F)||asked<=.0001F||!move.blocked_substeps||std::hypot(move.displacement[0],move.displacement[2])>=asked*.1F)return false;
+    const float feet=p[1]-kPlayerCapsuleHalfHeightMeters;float floor;
+    std::vector<CollisionTriangle> around;  // all the trial fall can touch
+    for(const auto& t:triangles){
+        if(t.maximum[0]<p[0]-3||t.minimum[0]>p[0]+3||t.maximum[2]<p[2]-3||t.minimum[2]>p[2]+3||t.maximum[1]<p[1]-4||t.minimum[1]>p[1]+2)continue;
+        if(std::abs(t.normal[1])>=kWalkableNormalY&&CollisionTriangleHeightAtXZ(t,p[0],p[2],&floor)&&std::abs(floor-feet)<=.08F)return false;
+        around.push_back(t);
+    }
+    const auto next=AddVector(p,{request[0],0,request[2]});
+    if(FindCollisionGroundHeight(around,next[0],next[2],feet,&floor)&&floor>=feet-.01F)return false;
+    WallContact hit;std::array<float,3> n{};
+    if(OverlapsCollisionWall(around,next,&hit)&&NormalizeVector({hit.out[0],0,hit.out[2]},&n)&&
+       DotVector(request,n)<-kRimSquareContact*asked)return false;
+    auto trial=RimFall(p,request,seconds);auto at=p;
+    for(float t=0;t<kRimTrialSeconds;t+=std::min(seconds,.05F)){
+        LocomotionMove m;if(!StepJump(around,trial,at,request,seconds,&m))return false;
+        at=AddVector(at,m.displacement);
+        if(trial.stalled>=kJumpWedgeSeconds)return false;  // wedged, or put back on the rim after it
+        if(!trial.active||at[1]<p[1]-2*kPlayerCapsuleHalfHeightMeters)return true;
+    }
+    return false;
 }
 std::array<float,3> SafeCheckpointHead(const std::array<float,3>& head,const ClimbMotion& climb,const JumpMotion& jump){
     if(!climb.active&&!jump.active)return head;
@@ -5414,7 +5487,7 @@ struct QuestScene::State {
     WelcomeFirstStep first_step;
     CameraReturn exit_return;
     CinematicPanelAnchor front_anchor;
-    bool community_requested=false,lesson_finish_pending=false;
+    bool lesson_finish_pending=false;
     std::map<std::string,FrontDrawRange> front_draws;
     std::uint32_t front_vertex_count=0;
     Matrix4 front_transform{};
@@ -5469,6 +5542,7 @@ struct QuestScene::State {
     std::array<IntroCutscene,4> story_encounters;
     std::vector<KnightDraw> knights;
     std::vector<BeanDraw> beans;
+    float rim_wait=0,rim_push=0;  // see kRimRetrySeconds, kRimPushSeconds
     ClimbMotion climb;
     JumpMotion jump;
     bool jump_down=true,jump_pending=false;
@@ -9069,9 +9143,6 @@ unsigned QuestScene::LessonRound() const {
     if(HasWalkingSpellLesson(state_->map_id)&&state_->charms.active_lesson>=0)return state_->charms.lesson.round;
     return state_->map_id==0&&state_->frontend.progress.quest_stage==20?state_->frontend.progress.lesson_passes:0;
 }
-bool QuestScene::ConsumeCommunityRequest(){
-    const bool requested=state_->community_requested;state_->community_requested=false;return requested;
-}
 void QuestScene::UpdateExitTracking(const ViewPose& local_head,const ViewPose& reference,bool valid){
     ViewPose camera;bool first_person=false;
     state_->exit_return.valid=false;
@@ -9619,7 +9690,6 @@ void QuestScene::UpdateFrontEnd(const LocomotionInput& input,bool confirm,bool b
     const auto old_progress=front.progress;
     const auto action=front.Input(input.move_active?input.move_y:0,confirm,back,input.move_active?input.move_x:0);
     switch(action){
-    case FrontAction::OpenCommunity:state.community_requested=true;break;
     case FrontAction::StartSelectedLevel:{
         ProgressSave start{};
         if(!LevelSelectProgress(front.selected_map,&start)){front.ShowError("LEVEL PROGRESS PRESET IS NOT AVAILABLE");break;}
@@ -9747,6 +9817,7 @@ void QuestScene::UpdateJumpInput(bool held,float seconds){
     auto& state=*state_;state.physics_step=std::clamp(seconds,0.0F,0.05F);
     const bool allowed=state.map_id!=2&&!state.frontend.Visible()&&!IsCutscenePlaying()&&!state.climb.active&&state.death_time<0&&
         (!HasFluffyBoss(state.map_id)||state.fluffy_control.jump_allowed); // HarryL502.DoJump near Fluffy
+    if(held&&!state.jump_down&&!allowed)HPVR_LOGI("[hpvr.quest.jump] status=NOT_ALLOWED menu=%d cutscene=%d climb=%d",state.frontend.Visible()?1:0,IsCutscenePlaying()?1:0,state.climb.active?1:0);
     state.jump_pending=allowed&&held&&!state.jump_down;state.jump_down=held;
 }
 void QuestScene::ResetMovementContinuity(){
@@ -10910,13 +10981,18 @@ bool QuestScene::ResolvePlayerMovementUnguarded(
         if(ok&&!climbing&&!state.climb.active&&block_volumes::Limit(state.block_volumes,kHarryBlockBody,capsule_center,output->displacement))++output->blocked_substeps;
         return ok;
     }
+    const float rim_pushed=std::exchange(state.rim_push,0.F);  // any step that is not a held push starts it over
     const float climb_distance=std::hypot(requested_displacement[0],requested_displacement[2])*0.65F;
     const auto mountable=[&]()->const std::vector<CollisionTriangle>&{return NearMountWalls(state.mount_walls,state.doors,capsule_center);};
     const float mantle_step=std::clamp(state.physics_step,0.0F,.05F)*1.6F;
     if(state.jump_pending){state.jump_pending=false;
         if(StartJump(state.collision_triangles,capsule_center,state.jump,state.support_velocity))
             HPVR_LOGI("[hpvr.quest.jump] status=%s button=A base_mps=%.2f,%.2f,%.2f",state.jump.velocity>0?"STARTED":"HOVER_DROP",
-                state.support_velocity[0],state.support_velocity[1],state.support_velocity[2]);}
+                state.support_velocity[0],state.support_velocity[1],state.support_velocity[2]);
+        else{float floor=0;const float feet=capsule_center[1]-kPlayerCapsuleHalfHeightMeters;
+            const bool found=FindCollisionGroundHeight(state.collision_triangles,capsule_center[0],capsule_center[2],feet,&floor);
+            HPVR_LOGI("[hpvr.quest.jump] status=REFUSED center=%.3f,%.3f,%.3f in_air=%d floor=%d gap_m=%.3f base_mps=%.2f",capsule_center[0],capsule_center[1],
+                capsule_center[2],state.jump.active?1:0,found?1:0,found?feet-floor:0.F,state.support_velocity[1]);}}
     if(IsWalkingSpellMap(state.map_id)&&!state.jump.active&&!state.climb.active){
         const auto next=AddVector(capsule_center,{requested_displacement[0],0,requested_displacement[2]});float ground=0;
         if(!FindCollisionGroundHeight(state.collision_triangles,next[0],next[2],capsule_center[1]-kPlayerCapsuleHalfHeightMeters,&ground)&&
@@ -10928,13 +11004,14 @@ bool QuestScene::ResolvePlayerMovementUnguarded(
     if(state.jump.active){
         if(state.jump.wedged_for>kJumpWedgeReturnSeconds){  // see kJumpWedgeReturnSeconds
             // Only to a spot Harry can stand on; otherwise the full checkpoint restore, which also resets the world.
-            if(IsWalkingSpellMap(state.map_id)&&!WedgeReturnStandable(state.collision_triangles,state.jump.safe_origin)){
+            auto spot=state.jump.safe_origin;
+            if(IsWalkingSpellMap(state.map_id)&&!WedgeReturnSpot(state.collision_triangles,state.challenge.collision_base,state.jump.safe_origin,&spot)){
                 HPVR_LOGI("[hpvr.quest.jump] status=WEDGE_NO_FOOTING at=%.2f,%.2f,%.2f",state.jump.safe_origin[0],state.jump.safe_origin[1],state.jump.safe_origin[2]);
                 state.jump={};BeginChallengeDeath("WEDGE_NO_FOOTING");*output={};return true;
             }
             HPVR_LOGI("[hpvr.quest.jump] status=WEDGE_RETURN from=%.2f,%.2f,%.2f to=%.2f,%.2f,%.2f",capsule_center[0],capsule_center[1],capsule_center[2],
-                state.jump.safe_origin[0],state.jump.safe_origin[1],state.jump.safe_origin[2]);
-            state.placement=state.frontend.progress;state.placement.player=state.jump.safe_origin;
+                spot[0],spot[1],spot[2]);
+            state.placement=state.frontend.progress;state.placement.player=spot;
             state.placement.player[1]+=kPlayerEyeHeightMeters;state.placement.yaw=state.last_yaw;
             state.restore_pending=true;state.jump={};*output={};return true;
         }
@@ -11019,6 +11096,15 @@ bool QuestScene::ResolvePlayerMovementUnguarded(
         BeginClimb(state.collision_triangles,capsule_center,requested_displacement,&state.climb,.34F,&mountable(),true)&&
         ClimbClearOfVolumes(state.block_volumes,state.climb))
         return StepClimb(state.collision_triangles,state.climb,capsule_center,mantle_step,output);
+    state.rim_wait=std::max(0.F,state.rim_wait-state.physics_step);
+    if(output->blocked_substeps&&std::hypot(output->displacement[0],output->displacement[2])<std::hypot(requested_displacement[0],requested_displacement[2])*.1F)
+        state.rim_push=rim_pushed+state.physics_step;
+    if(IsWalkingSpellMap(state.map_id)&&!against_sliding_block&&output->blocked_substeps&&state.rim_push>=kRimPushSeconds&&state.rim_wait<=0&&
+        (state.rim_wait=kRimRetrySeconds,FallsFromBlockedRim(state.collision_triangles,capsule_center,requested_displacement,*output,state.physics_step))){
+        state.rim_wait=state.rim_push=0;
+        HPVR_LOGI("[hpvr.quest.jump] status=RIM_FALL center=%.2f,%.2f,%.2f",capsule_center[0],capsule_center[1],capsule_center[2]);
+        state.jump=RimFall(capsule_center,requested_displacement,state.physics_step);*output={};return true;
+    }
     ResolveCharacterMovement(state.character_draws, state.spell_targets,
                              capsule_center, output);
     ResolvePropBlockers(state.prop_blockers,capsule_center,output); // HF2 bBlockPlayers props (empty elsewhere)

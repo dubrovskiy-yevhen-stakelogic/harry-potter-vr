@@ -60,7 +60,6 @@ public:
     bool DispatchVoiceCast(std::int32_t target,const std::array<float,3>& point,const ViewPose& wand);
     bool IsGestureLesson() const;
     unsigned LessonRound() const;
-    bool ConsumeCommunityRequest();
     void UpdateExitTracking(const ViewPose& local_head,const ViewPose& reference,bool valid);
     void ToggleVrMenu();
     void SetPerformance(const PerformanceSnapshot& performance);
@@ -151,6 +150,7 @@ public:
     [[nodiscard]] BenchJumpInfo BenchJumpState() const;
     bool BenchFloorAt(const std::array<float,3>& body,float* floor) const;  // collision floor under the capsule
     bool BenchMoverDelta(std::int32_t reference,std::array<float,3>* delta) const;  // mover travel from key 0
+    [[nodiscard]] bool BenchMoverAway(std::int32_t reference) const;  // it has left key 0
     void BenchBeans(int count,bool set);  // quest_vendor_bench.inl `beans <n>` / `beans =<n>`
     // `waitguard` / `guardlog` (quest_guard_wait_bench.inl): where a sneak guard (Filch / Mrs Norris, folded object
     // name such as "sneaknorris1") is and what it is doing, as a player sees on screen. Read only.

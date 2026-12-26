@@ -1157,9 +1157,7 @@ FrontAction QuestFrontEnd::Input(float move_y,bool confirm,bool back,float move_
         return FrontAction::None;
     }
     if(DemoNotice()){
-        if(step)selection=(selection+2+step)%2;
-        if(press&&selection==1)return FrontAction::OpenCommunity;
-        if(cancel||(press&&selection==0)){
+        if(cancel||press){
             if(screen==FrontScreen::Welcome){vr.welcome_seen=true;vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);}
             BeginGame();return FrontAction::Resume;
         }
@@ -1414,18 +1412,12 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
             }else{
                 const std::array lines{"THE WHOLE STORY IS HERE: ALL 30 LEVELS.","IT IS STILL IN DEVELOPMENT - EXPECT BUGS.",
                     "VOICE CASTING IS EXPERIMENTAL.","IT HAS ONLY BEEN TESTED BY THE AUTHOR.",
-                    "IT MAY NOT RECOGNIZE EVERY PLAYER", "OR ACCENT. PLEASE SEND YOUR FEEDBACK.",
-                    "FOLLOW DEVELOPMENT NEWS ON DISCORD."};
+                    "IT MAY NOT RECOGNIZE EVERY PLAYER", "OR ACCENT. PLEASE SEND YOUR FEEDBACK."};
                 for(unsigned i=0;i<lines.size();++i)text(lines[i],62,122+24*float(i),1.8F,0xffffff);
             }
-            text("https://discord.com/channels/",62,292,1.65F,0xc7eaff);
-            text("747967102895390741/1547254536203407390",62,315,1.65F,0xc7eaff);
-            for(unsigned i=0;i<2;++i){
-                const float y=354+float(i)*42;
-                if(selection==i)tile(42,y-7,556,32,assets.white,0x875f19);
-                text(i?"OPEN DISCORD IN BROWSER":"CONTINUE",62,y,2,0xffffff);
-            }
-            text("STICK: SELECT   TRIGGER: CONFIRM   B: CONTINUE",64,446,1.8F,0xd2beaa);
+            tile(42,347,556,32,assets.white,0x875f19);
+            text("CONTINUE",62,354,2,0xffffff);
+            text("TRIGGER OR B: CONTINUE",64,446,1.8F,0xd2beaa);
             return out;
         }
         if(screen==FrontScreen::Controls){

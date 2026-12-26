@@ -425,6 +425,26 @@ bool RestoreGrounds(GroundsRuntime& s,const std::string& text){
     for(std::size_t i=0;i<count;++i){int ref=0;unsigned n=0;if(!(in>>ref>>n)||ref<=0||n>1000000||!next.speech_next.emplace(ref,n).second)return false;}
     in>>std::ws;if(!in.eof())return false;s=std::move(next);return true;
 }
+// The triangles around each walking walker, gathered in one pass over the level. A walker's step tests only
+// distances up to its own step and radius and a floor at most 3 m below, so its box holds every triangle that can
+// change the answer; a full scan per ray cost 5 ms a frame on Lev2_fire1's 43000 triangles.
+void GatherWalkerCollision(const GroundsRuntime& s,const std::vector<CharacterDraw>& actors,
+    const std::vector<CollisionTriangle>& collision,float dt,std::vector<std::vector<CollisionTriangle>>& near){
+    struct Box{std::size_t walker=0;std::array<float,3> low{},high{};};
+    static thread_local std::vector<Box> boxes;boxes.clear();
+    near.resize(s.walkers.size());for(auto& band:near)band.clear();
+    for(std::size_t i=0;i<s.walkers.size();++i){
+        const auto& w=s.walkers[i];if(!w.active||!w.target||w.wait>0||(w.snail&&w.phase))continue;
+        const auto a=std::ranges::find(actors,w.actor,&CharacterDraw::actor_reference);if(a==actors.end()||!a->enabled)continue;
+        const auto p=AddVector(a->base_origin,a->cutscene_offset);
+        const float side=2*w.speed*dt+w.radius+.25F,up=std::max(.6F,std::max(.12F,w.height))+side;
+        boxes.push_back({i,{p[0]-side,p[1]-3.0F,p[2]-side},{p[0]+side,p[1]+up,p[2]+side}});
+    }
+    if(boxes.empty())return;
+    for(const auto& t:collision)for(const auto& b:boxes)
+        if(t.maximum[0]>=b.low[0]&&t.minimum[0]<=b.high[0]&&t.maximum[2]>=b.low[2]&&t.minimum[2]<=b.high[2]&&
+           t.maximum[1]>=b.low[1]&&t.minimum[1]<=b.high[1])near[b.walker].push_back(t);
+}
 unsigned AdvanceGrounds(GroundsRuntime& s,std::vector<CharacterDraw>& actors,MapEventGraph& graph,
     const std::vector<CollisionTriangle>& collision,const std::array<float,3>& body,float seconds,bool controlled,std::int32_t speaker){
     s.sounds.clear();s.sound_actors.clear();s.hurt_sound.clear();  // sound_actors
@@ -438,7 +458,10 @@ unsigned AdvanceGrounds(GroundsRuntime& s,std::vector<CharacterDraw>& actors,Map
     for(auto& t:s.trails){t.remaining-=dt;if(t.remaining>0&&touch(t.position,10*kMetersPerUnrealUnit,.1F)){damage=std::max(damage,5U);
         if(s.hurt_sound.empty())s.hurt_sound=s.noise%2?"snail_hit_02":"snail_hit_01";}}
     std::erase_if(s.trails,[](const auto& t){return t.remaining<=0;});
+    static thread_local std::vector<std::vector<CollisionTriangle>> near;
+    GatherWalkerCollision(s,actors,collision,dt,near);
     for(auto& w:s.walkers){
+        const auto& around=near[static_cast<std::size_t>(&w-s.walkers.data())];
         auto* a=actor_for(w.actor);if(!a||!a->enabled||speaker==w.actor)continue;
         auto position=AddVector(a->base_origin,a->cutscene_offset);
         const auto pose=[&](const char* clip,float time,bool loop){a->active_clip=clip;a->animation_time=time;a->animation_loop=loop;};
@@ -488,27 +511,27 @@ unsigned AdvanceGrounds(GroundsRuntime& s,std::vector<CharacterDraw>& actors,Map
             }
         }
         const auto raised=AddVector(position,{0,std::max(.12F,w.height),0});
-        if(BasicRayDistance(collision,raised,ScaleVector(delta,1/distance))<std::min(distance,w.speed*dt)+w.radius+.002F){
+        if(BasicRayDistance(around,raised,ScaleVector(delta,1/distance))<std::min(distance,w.speed*dt)+w.radius+.002F){
             // Retail MoveToward slides along a blocker instead of freezing: the
             // last few centimetres to a point beside a wall step straight in, and a blocked leg
             // steers up to 70 degrees off the direct line (HF3 prefect: BlockAll37 by PP4, wall by PP7).
             if(!s.slide_blocked){a->active_clip="breathe";continue;} // rows without slide_blocked freeze in place
             bool slid=false;
-            if(distance<=w.radius)slid=BasicRayDistance(collision,raised,ScaleVector(delta,1/distance))>=distance-.002F;
+            if(distance<=w.radius)slid=BasicRayDistance(around,raised,ScaleVector(delta,1/distance))>=distance-.002F;
             for(const float turn:{.6F,-.6F,1.2F,-1.2F}){
                 if(slid)break;
                 const float c=std::cos(turn),sn=std::sin(turn);
                 const std::array<float,3> dir{(delta[0]*c-delta[2]*sn)/distance,0,(delta[0]*sn+delta[2]*c)/distance};
                 const float step=std::min(distance,w.speed*dt);
                 // Never closer than the walker radius to whatever blocked the direct line.
-                if(BasicRayDistance(collision,raised,dir)>=step+w.radius+.002F&&
-                   BasicRayDistance(collision,AddVector(raised,ScaleVector(dir,step)),ScaleVector(delta,1/distance))>=w.radius+.002F){
+                if(BasicRayDistance(around,raised,dir)>=step+w.radius+.002F&&
+                   BasicRayDistance(around,AddVector(raised,ScaleVector(dir,step)),ScaleVector(delta,1/distance))>=w.radius+.002F){
                     move=ScaleVector(dir,step);slid=true;}
             }
             if(!slid){a->active_clip="breathe";continue;}
         }
         auto target=AddVector(position,move);float floor=0;
-        if(!FindPropGroundBelow(collision,AddVector(target,{0,.3F,0}),&floor)||std::abs(floor-position[1])>.35F)continue;
+        if(!FindPropGroundBelow(around,AddVector(target,{0,.3F,0}),&floor)||std::abs(floor-position[1])>.35F)continue;
         target[1]=floor;a->cutscene_offset=SubtractVector(target,a->base_origin);
         a->yaw=a->desired_yaw=std::atan2(move[0],move[2]);a->active_clip=w.walk;a->animation_loop=true;
         if(w.snail){w.trail_timer+=dt;if(w.trail_timer>=.5F){w.trail_timer=0;

@@ -355,8 +355,7 @@ try {
     }
     $noticeBoundary = if($challengeBuild){'notices=FIRST_STEP_AND_CHALLENGE_END'}else{'notices=FIRST_STEP_AND_LESSON_END'}
     foreach ($marker in @($settingsWriter, 'notice=WELCOME trigger=FIRST_ACTUAL_STEP',
-        $noticeBoundary, 'lesson_difficulty=ORIGINAL_OPTIONAL_RELAXED', 'OPEN DISCORD IN BROWSER',
-        'https://discord.com/channels/747967102895390741/1547254536203407390',
+        $noticeBoundary, 'lesson_difficulty=ORIGINAL_OPTIONAL_RELAXED',
         'capture=WORLD_BEFORE_OVERLAY trace=PROJECTED_16', 'vkCreateRenderPass(left_overlay_load)',
         '[hpvr.quest.perf]', '/perfmetrics_meta/device/gpu_utilization', 'PERFORMANCE DEBUGGER',
         'BOTH GRIPS + MENU: HIDE / SETTINGS', 'pickup_wizardcard2', 'hprops.hogwartsurn')) {

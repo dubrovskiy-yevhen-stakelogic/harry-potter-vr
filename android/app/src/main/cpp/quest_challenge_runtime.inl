@@ -1376,14 +1376,19 @@ void QuestScene::AdvanceChallenge(float seconds){
             const float foot=body[1]-kPlayerCapsuleHalfHeightMeters;
             // A grid block stands on the floor beside Harry: its underside is level with his feet but never carries him.
             const float underside=d.grid?GridUnderside(old_transform,c.mover_triangles[i])+.06F:-std::numeric_limits<float>::infinity();
+            bool from_below=false;  // only a face that looks down is level with his feet
             for(const auto& t:c.mover_triangles[i]){
                 auto world=t;
                 for(unsigned j=0;j<3;++j)world.vertices[j]=movers::TransformPoint(old_transform,t.vertices[j]);
                 if(!NormalizeVector(CrossVector(SubtractVector(world.vertices[1],world.vertices[0]),
                     SubtractVector(world.vertices[2],world.vertices[0])),&world.normal))continue;
                 float floor=0;
-                if(CollisionTriangleSupportHeightAtXZ(world,body[0],body[2],&floor)&&std::abs(floor-foot)<.06F&&world.vertices[0][1]>underside){supported=true;break;}
+                if(CollisionTriangleSupportHeightAtXZ(world,body[0],body[2],&floor)&&std::abs(floor-foot)<.06F&&world.vertices[0][1]>underside){
+                    if(d.grid||world.normal[1]>0){supported=true;break;}
+                    from_below=true;
+                }
             }
+            if(!supported&&from_below)supported=!InsideMover(PosedMoverTriangles(d,c.mover_triangles[i]),body);  // some tops are authored face down
         }
         movers::StepResult arrival;
         if(d.delay_pending>0){
@@ -1495,12 +1500,14 @@ void QuestScene::AdvanceChallenge(float seconds){
             const auto base_local=movers::InverseApply(movers::Rotation(movers::Add(d.placement.base_rotation_units,old_pose.rotation_units)),old_local);
             const auto base_point=AddVector(d.placement.pivot_scene,movers::Yaw(movers::FromUnreal(
                 movers::Apply(movers::Rotation(d.placement.base_rotation_units),base_local)),d.placement.player_yaw));
-            const auto move=SubtractVector(MoverPoint(d,base_point),foot);
+            auto move=SubtractVector(MoverPoint(d,base_point),foot);float floor=0;
+            const bool set_down=move[1]<0&&FixedFloorInDrop(s.collision_triangles,c.collision_base,foot,-move[1],&floor);
+            if(set_down)move={0,std::min(0.F,floor-foot[1]),0};
             s.last_player=AddVector(s.last_player,move);
             s.player_capsule=AddVector(s.player_capsule,move);
             s.platform_transport=AddVector(s.platform_transport,move);
             body=AddVector(body,move);
-            base_velocity=mover_riders::MoverLocationVelocity(d,old_pose,old_grid,step);
+            if(!set_down)base_velocity=mover_riders::MoverLocationVelocity(d,old_pose,old_grid,step);
         }
     }
     s.support_velocity=base_velocity;  // read by StartJump

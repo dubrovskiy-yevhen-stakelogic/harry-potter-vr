@@ -129,7 +129,7 @@ preparation, the installed app has a different signing key. **Do not uninstall i
 and imported data. Contact the author for migration.** The installer does not
 uninstall apps or bypass downgrade protection.
 
-Version 0.9.0 uses Android version code 101. It updates any earlier public release in place and
+Version 0.9.1 uses Android version code 102. It updates any earlier public release in place and
 keeps its saves. When you update from a PC, use the complete installer kit, not just the APK: the new version
 needs newly prepared data for every level.
 

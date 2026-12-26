@@ -33,7 +33,6 @@ public:
 
     [[nodiscard]] bool PollEvents(bool* exit_requested);
     [[nodiscard]] bool RenderFrame();
-    bool ConsumeCommunityRequest();
 #if defined(_WIN32)
     void UpdateVoicePlatform(const std::filesystem::path& model_directory);
 #else

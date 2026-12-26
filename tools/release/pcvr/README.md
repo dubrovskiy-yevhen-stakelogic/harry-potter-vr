@@ -5,7 +5,7 @@ An unofficial native VR port of *Harry Potter and the Sorcerer's Stone*
 Air Link and Virtual Desktop. It is the same port as the standalone Quest
 release, built for Windows: same levels, settings, saves format and controls.
 
-Version **0.9.0** contains all 30 levels of the story and requires a user-owned **US PC copy** of the game.
+Version **0.9.1** contains all 30 levels of the story and requires a user-owned **US PC copy** of the game.
 Original maps, textures, models, music and dialogue are not included.
 
 ## Requirements

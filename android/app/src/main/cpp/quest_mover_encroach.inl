@@ -54,3 +54,25 @@ inline bool UpdateEncroachGhosts(std::vector<DoorDraw>& doors,const std::vector<
     }
     return changed;
 }
+// Harry's feet at `foot` height are inside a mover, not on it: the same mover has another walkable face above them, within
+// his height. Lev3_Lumos LoopMover0 comes down through him (ghost) until its underside is level with his feet; taken for
+// a floor, that underside dragged him into the ground and then carried him up inside the slab.
+inline bool InsideMover(const std::vector<CollisionTriangle>& posed,const std::array<float,3>& body){
+    const float foot=body[1]-kPlayerCapsuleHalfHeightMeters;
+    return std::ranges::any_of(posed,[&](const CollisionTriangle& t){float height=0;
+        return CollisionTriangleSupportHeightAtXZ(t,body[0],body[2],&height)&&height>foot+.06F&&height<foot+2*kPlayerCapsuleHalfHeightMeters;});
+}
+// A lift that sinks through a floor leaves Harry standing on it: retail moves a based pawn with collision, so the level
+// stops him. `fixed`: the triangles that belong to no mover; only a floor under his axis counts, not a landing he merely
+// touches beside the lift. `floor`: the highest one the step of `drop` metres would take his feet through.
+inline bool FixedFloorInDrop(const std::vector<CollisionTriangle>& collision,std::size_t fixed,const std::array<float,3>& foot,float drop,float* floor){
+    float best=-std::numeric_limits<float>::infinity();
+    for(std::size_t i=0;i<std::min(fixed,collision.size());++i){
+        const auto& t=collision[i];float height;
+        if(t.normal[1]<kWalkableNormalY||foot[0]<t.minimum[0]||foot[0]>t.maximum[0]||foot[2]<t.minimum[2]||foot[2]>t.maximum[2]||
+           t.maximum[1]<foot[1]-drop||t.minimum[1]>foot[1]+.06F)continue;
+        if(CollisionTriangleHeightAtXZ(t,foot[0],foot[2],&height)&&height>foot[1]-drop&&height<=foot[1]+.06F)best=std::max(best,height);
+    }
+    if(!std::isfinite(best))return false;
+    *floor=best;return true;
+}

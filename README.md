@@ -4,11 +4,11 @@ An unofficial native VR port of *Harry Potter and the Sorcerer's Stone*
 (PC, 2001). It runs standalone on **Meta Quest 3** and on **PC VR** headsets through
 SteamVR, Meta Quest Link / Air Link or Virtual Desktop.
 
-Version **0.9.0** restores all 30 levels of the game, from the first Hogwarts
+Version **0.9.1** restores all 30 levels of the game, from the first Hogwarts
 tutorial to the final encounter and the credits.
 
 > **Not confirmed yet.** All levels are restored and were checked with automatic runs
-> on a PC, but nobody has confirmed a full playthrough in a headset so far.
+> on a PC and on a Quest 3, but no player has confirmed a full playthrough in a headset so far.
 
 ## Want to play?
 

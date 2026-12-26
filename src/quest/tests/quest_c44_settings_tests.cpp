@@ -314,7 +314,7 @@ int main(){try{
     Check(front.WorldVisible()&&front.PausesWorld(),"controls opened over welcome retains notice pause");
     front.ToggleVrMenu();
     Check(front.screen==FrontScreen::Welcome,"controls closes back to welcome without dismissing it");
-    Check(TextAt(front,78)=="VERSION0.9.0-WELCOME"&&TextAt(front,122)=="THEWHOLESTORYISHERE:ALL30LEVELS."&&
+    Check(TextAt(front,78)=="VERSION0.9.1-WELCOME"&&TextAt(front,122)=="THEWHOLESTORYISHERE:ALL30LEVELS."&&
           TextAt(front,194)=="ITHASONLYBEENTESTEDBYTHEAUTHOR.","welcome states the version and author-only voice testing");
     for(unsigned map:{0U,1U,2U,3U})for(auto screen:{FrontScreen::Welcome,FrontScreen::ReleaseEnd})for(unsigned row:{0U,1U}){
         front.assets.map_id=map;front.screen=screen;front.selection=row;

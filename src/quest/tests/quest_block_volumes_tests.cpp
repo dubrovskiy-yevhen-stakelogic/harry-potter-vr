@@ -410,6 +410,18 @@ void TestSlopeJump(){
     Check(WedgeReturnStandable(t,{-5.F,kPlayerCapsuleHalfHeightMeters,0})&&WedgeReturnStandable(t,p),"flat ground and the ramp stance are standable");
     Check(!WedgeReturnStandable(t,{-5.F,kPlayerCapsuleHalfHeightMeters+1,0})&&!WedgeReturnStandable(t,{40,kPlayerCapsuleHalfHeightMeters,0}),
         "air above the floor and a spot with no floor are not");
+    // a lift (a post here) stands where he jumped: he goes back beside it, but not through a wall of the level
+    const auto box=[](std::vector<CollisionTriangle>& to,float x0,float x1,float z0,float z1){
+        for(const auto& side:{Quad({x0,0,z0},{x1,0,z0},{x1,2,z0},{x0,2,z0}),Quad({x1,0,z1},{x0,0,z1},{x0,2,z1},{x1,2,z1}),
+                              Quad({x0,0,z1},{x0,0,z0},{x0,2,z0},{x0,2,z1}),Quad({x1,0,z0},{x1,0,z1},{x1,2,z1},{x1,2,z0})})to.insert(to.end(),side.begin(),side.end());};
+    const std::array<float,3> jumped{-5.F,kPlayerCapsuleHalfHeightMeters,0};std::array<float,3> spot{};
+    Check(WedgeReturnSpot(t,t.size(),jumped,&spot)&&spot==jumped,"a free spot is kept as it is");
+    auto lifted=t;box(lifted,-5.1F,-3.F,-3,3);
+    Check(!WedgeReturnStandable(lifted,jumped)&&WedgeReturnSpot(lifted,t.size(),jumped,&spot)&&WedgeReturnStandable(lifted,spot)&&spot[0]<-5.3F,
+        "a lift on the spot moves the return beside it");
+    auto walled=t;const auto wall=Quad({-5.2F,0,-9},{-5.2F,0,9},{-5.2F,3,9},{-5.2F,3,-9});walled.insert(walled.end(),wall.begin(),wall.end());
+    const std::size_t level=walled.size();box(walled,-5.1F,-3.F,-3,3);
+    Check(!WedgeReturnSpot(walled,level,jumped,&spot),"never to the far side of a wall");
 }
 // ME_CrushWhenEncroach movers: a wall coming from the side pushes, a closing gap or a lid crushes.
 void TestEncroach(){
@@ -998,6 +1010,21 @@ void TestDoorsAndTouchRadius(){
         auto ridden=doors;ridden[0].encroach_ghost=false;
         Check(!UpdateEncroachGhosts(ridden,authored,collision,{0},body,0)&&!ridden[0].encroach_ghost,
             "a type 3 mover that Harry rides (his Base) keeps its collision when a face overlaps him");
+    }
+    {   // a lift that sinks through a floor leaves Harry on it; one that sinks in its own shaft takes him along
+        const auto level=[](float x0,float x1,float y){return Quad({x0,y,-1},{x0,y,1},{x1,y,1},{x1,y,-1});};
+        auto fixed=level(-1,1,0);const std::size_t count=fixed.size();const auto lift=level(-1,1,.01F);fixed.insert(fixed.end(),lift.begin(),lift.end());
+        Check(fixed[0].normal[1]>.9F,"a level quad faces up");float floor=9;
+        Check(FixedFloorInDrop(fixed,count,{0,.02F,0},.03F,&floor)&&Near(floor,0),"the floor under the lift stops him");
+        Check(FixedFloorInDrop(fixed,count,{0,-.03F,0},.013F,&floor)&&FixedFloorInDrop(fixed,count,{0,.3F,0},.64F,&floor)&&Near(floor,0),"at any speed of the lift");
+        Check(!FixedFloorInDrop(fixed,count,{0,.5F,0},.013F,&floor),"above that floor he rides down");
+        Check(!FixedFloorInDrop(fixed,0,{0,.02F,0},.03F,&floor),"the lift itself is no fixed floor");
+        const auto landing=level(.1F,1,0);
+        Check(!FixedFloorInDrop(landing,landing.size(),{0,0,0},.013F,&floor),"nor does a landing beside the lift stop him");
+        // the slab of Lev3_Lumos LoopMover0, .64 m thick: his feet at its underside are inside it, at its top on it
+        auto slab=level(-1,1,.64F);const auto under=level(-1,1,0);slab.insert(slab.end(),under.begin(),under.end());
+        Check(InsideMover(slab,body)&&!InsideMover(slab,{0,.64F+kPlayerCapsuleHalfHeightMeters,0})&&!InsideMover(under,body),
+            "feet at a slab's underside are inside it, feet on its top or on a single face are not");
     }
     const auto posed=PosedMoverTriangles(doors[0],authored[0]);
     Check(posed.size()==authored[0].size()&&Near(posed[0].vertices[0][0],.1F),"its posed triangles follow the mover pose");

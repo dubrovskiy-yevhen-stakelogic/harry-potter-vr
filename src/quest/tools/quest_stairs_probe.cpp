@@ -98,6 +98,50 @@ int main(int argc,char**argv){try{
     barrier.clear();Quad(barrier,{-2,0,-3},{2,0,-3},{2,0,0},{-2,0,0});
     auto ledge=BuildCollisionTriangles(barrier,static_cast<std::uint32_t>(barrier.size()));
     blocked=push(ledge);Check(blocked[2]<=kPlayerCapsuleRadiusMeters,"walked into unsupported air");
+    {   // A ledge end beside a wall that leans over it (Lev4_Sneak2 Mover 6481): Harry touched the wall with his head just
+        // before his feet left the rim, and hung in the air there.
+        std::vector<GpuVertex> rim;Quad(rim,{-3,0,-2},{0,0,-2},{0,0,2},{-3,0,2});Quad(rim,{0,0,-2},{0,0,2},{0,-1.28F,2},{0,-1.28F,-2});
+        Quad(rim,{-3,-1.28F,-2},{4,-1.28F,-2},{4,-1.28F,2},{-3,-1.28F,2});
+        Quad(rim,{0,.9F,-.35F},{1,.9F,-.15F},{1,1.8F,-.15F},{0,1.8F,-.35F});
+        const auto solid=BuildCollisionTriangles(rim,static_cast<std::uint32_t>(rim.size()));int falls=0;
+        for(float rate:{60.F,72.F,90.F,120.F})for(int k=0;k<20;++k){
+            std::array<float,3> q{-1.F+k*.004F,kPlayerCapsuleHalfHeightMeters,0};JumpMotion jump;const std::array<float,3> want{4/rate,0,0};bool down=false;
+            for(int n=0;n<int(rate*3)&&!down;++n){LocomotionMove m;const auto next=AddVector(q,want);float ground;
+                if(jump.active){Check(StepJump(solid,jump,q,want,1/rate,&m),"rim fall step");q=AddVector(q,m.displacement);down=!jump.active&&q[1]<0;continue;}
+                if(!FindCollisionGroundHeight(solid,next[0],next[2],q[1]-kPlayerCapsuleHalfHeightMeters,&ground)&&ClearCapsuleSegment(solid,q,next)){jump=WalkOffFall(q);q=next;continue;}
+                Check(ResolveCollisionMovement(solid,q,want,&m),"rim walk");
+                if(FallsFromBlockedRim(solid,q,want,m,1/rate)){++falls;jump=RimFall(q,want,1/rate);continue;}
+                q=AddVector(q,m.displacement);}
+            Check(down&&std::abs(q[1]+1.28F-kPlayerCapsuleHalfHeightMeters)<.02F,"hung at a ledge end under a leaning wall");
+        }
+        Check(falls>0,"the rim case never met");
+        // Against a wall on solid ground, or on a stance the axis floor holds, nothing falls.
+        LocomotionMove m;std::array<float,3> q{-1,kPlayerCapsuleHalfHeightMeters,0};auto walled=rim;Quad(walled,{-.7F,0,-2},{-.7F,0,2},{-.7F,2,2},{-.7F,2,-2});
+        const auto closed=BuildCollisionTriangles(walled,static_cast<std::uint32_t>(walled.size()));
+        for(int n=0;n<40;++n){Check(ResolveCollisionMovement(closed,q,{.05F,0,0},&m)&&!FallsFromBlockedRim(closed,q,{.05F,0,0},m,1/72.F),"fell at a plain wall");q=AddVector(q,m.displacement);}
+        // A gap to a wall that Harry does not fit through, met square or at a slant: he stays on the ledge and can walk back.
+        unsigned gaps=0;
+        for(float gap=.34F;gap<.60F;gap+=.02F)for(float drop:{.16F,.32F,1.28F,3.F})for(float lean:{-.6F,-.3F,0.F,.3F,.6F,.785F})for(float under:{0.F,.9F,1.5F})for(float side:{0.F,.35F,.5F}){
+            std::vector<GpuVertex> slot;Quad(slot,{-9,0,-9},{0,0,-9},{0,0,9},{-9,0,9});Quad(slot,{0,0,-9},{0,0,9},{0,-drop,9},{0,-drop,-9});
+            Quad(slot,{-9,-drop,-9},{4,-drop,-9},{4,-drop,9},{-9,-drop,9});const float low=under>0?under:-drop;
+            if(under>0&&lean!=0&&(side<=0||under>1))continue;  // slanted under an overhang his sunk head just clears: he slides off, below
+            Quad(slot,{gap,low,-9},{gap,low,9},{gap,3,9},{gap,3,-9});
+            if(side>0){Quad(slot,{-9,-drop,side},{4,-drop,side},{4,3,side},{-9,3,side});}  // a room corner
+            const auto narrow=BuildCollisionTriangles(slot,static_cast<std::uint32_t>(slot.size()));
+            std::array<float,3> at{-1,kPlayerCapsuleHalfHeightMeters,0};JumpMotion jump;const float rate=72,s=4/rate;bool walked_off=false,fell=false;
+            for(int n=0;n<200;++n){const bool back=n>=110;const std::array<float,3> want{back?-s:s*std::cos(lean),0,back?0:s*std::sin(lean)};LocomotionMove m;
+                if(jump.active){Check(StepJump(narrow,jump,at,want,1/rate,&m),"gap fall step");at=AddVector(at,m.displacement);continue;}
+                const auto next=AddVector(at,want);float ground;  // clear of the overhang: the plain walk-off, not this rule
+                if(!FindCollisionGroundHeight(narrow,next[0],next[2],at[1]-kPlayerCapsuleHalfHeightMeters,&ground)&&ClearCapsuleSegment(narrow,at,next)){walked_off=true;break;}
+                Check(ResolveCollisionMovement(narrow,at,want,&m),"gap walk");
+                if(FallsFromBlockedRim(narrow,at,want,m,1/rate)){jump=RimFall(at,want,1/rate);fell=true;continue;}
+                at=AddVector(at,m.displacement);}
+            if(!walked_off&&(fell||!(at[0]<-.3F&&std::abs(at[1]-kPlayerCapsuleHalfHeightMeters)<.02F))){
+                std::cerr<<"side="<<side<<" gap="<<gap<<" drop="<<drop<<" lean="<<lean<<" under="<<under<<" ended "<<at[0]<<','<<at[1]<<','<<at[2]<<" air="<<jump.active<<'\n';++gaps;}
+        }
+        Check(!gaps,"a narrow gap took Harry off the ledge");
+        std::cout<<"LEDGE_RIM=PASS falls="<<falls<<'\n';
+    }
     std::cout<<"BARRIERS=PASS tall_step=BLOCKED low_ceiling=BLOCKED ledge=BLOCKED diagonal=PASS\n";
     std::cout<<"SYNTHETIC_STAIRS=PASS steps=12 directions=UP_DOWN\n";
     if(argc==2){

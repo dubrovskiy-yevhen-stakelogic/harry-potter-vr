@@ -209,6 +209,8 @@ struct XrVulkanSmoke::State {
     std::vector<std::array<VkImageView, kViewCount>> depth_views;
     std::vector<VkCommandBuffer> command_buffers;
     std::vector<VkFence> fences;
+    int frame_in_flight=-1;           // image index of the last submitted frame, until its fence has been waited for
+    bool frame_in_flight_history=false,frame_in_flight_performance=false;  // its history copy; its counters are ready to show
     VkQueryPool timing_pool=VK_NULL_HANDLE;
     unsigned timestamp_bits=0;float timestamp_period=0;
     PerformanceSnapshot performance;
@@ -350,6 +352,9 @@ bool QueueSceneLoad(auto& state,unsigned map_id,bool transfer){
         state.loading_map_id=map_id;state.map_transfer=transfer;
         state.scene_load_failed=false;
         state.scene.SetTrackingActive(false);state.scene.SetWandDrawing(false);
+        // The last frame may still be drawn from the reflection buffer this clears.
+        if(state.frame_in_flight>=0)(void)CheckVk(vkWaitForFences(state.device,1,
+            &state.fences[static_cast<std::size_t>(state.frame_in_flight)],VK_TRUE,UINT64_MAX),"vkWaitForFences(scene load)");
         state.scene.PrepareReflections(Matrix4{},state.width,state.height,false);
         ResetSceneInput(state,false);
         HPVR_LOGI("[hpvr.quest.scene.async] status=QUEUED map=%u transfer=%u startup=NON_BLOCKING",map_id,transfer?1U:0U);
@@ -1227,6 +1232,8 @@ bool XrVulkanSmoke::CreateSession() {
             }
         }
     }
+    {std::string rates;for(const int hz:state.refresh_rates)if(hz)rates+=(rates.empty()?"":",")+std::to_string(hz);
+     HPVR_LOGI("[hpvr.quest.refresh] available=%s",rates.empty()?"NONE":rates.c_str());}
     XrReferenceSpaceCreateInfo space_info{};
     PFN_xrEnumeratePerformanceMetricsCounterPathsMETA enumerate_metrics=nullptr;
     state.query_metric=nullptr;state.set_metrics=nullptr;
@@ -1652,6 +1659,7 @@ void XrVulkanSmoke::DestroySession() {
         state.scene.DestroyGpu();
         if(state.timing_pool)vkDestroyQueryPool(state.device,state.timing_pool,nullptr);
         state.timing_pool=VK_NULL_HANDLE;state.metrics_enabled=false;state.perf_start=0;state.perf_frames=0;state.performance={};
+        state.frame_in_flight=-1;state.frame_in_flight_performance=false;
         for (const VkFence fence : state.fences) {
             if (fence != VK_NULL_HANDLE) {
                 vkDestroyFence(state.device, fence, nullptr);
@@ -1995,7 +2003,7 @@ bool XrVulkanSmoke::RenderFrame() {
         // the take-off floor). Input only: stick, look and A. Ends at LANDED / LEDGE_GRAB (after the mantle) / NO_JUMP / TIMEOUT.
         struct BenchJumper{bool active=false,have_floor=false;int phase=0;float x=0,z=0,takeoff=2.5F,floor=0,t=0,start_feet=0;std::int32_t mover=0;float edge=.35F;};  // edge= lookahead
         // `waitnear ref x z dist [timeout]`: the clock holds until the point (x z at the mover's key 0) that mover `ref`
-        // carries is within dist m of Harry (a player waiting for a moving pad). `jumpto ... @ref` lands on that moving point.
+        // carries is within dist m of Harry (a player waiting for a moving pad); a dist below 0: until the mover leaves key 0. `jumpto ... @ref` lands on that moving point.
         struct BenchWaitNear{bool active=false;std::int32_t mover=0;float x=0,z=0,dist=1,timeout=30,t=0;};
         static BenchWaitNear bench_waitnear;
         struct BenchWaitBoss{bool active=false,corridor=false,seen=false;float timeout=1800,t=0;};static BenchWaitBoss bench_waitboss;  // `waitboss [timeout]`
@@ -2251,10 +2259,11 @@ bool XrVulkanSmoke::RenderFrame() {
         if(bench_waitnear.active&&tracking_active&&input_ok&&!recentered){  // `waitnear`
             auto& w=bench_waitnear;std::array<float,3> carried{};const bool known=w.mover==0||state.scene.BenchMoverDelta(w.mover,&carried);  // ref 0: a fixed point (Harry rides a pad to it)
             const auto body=state.locomotion.CapsuleCenter();const float d=std::hypot(w.x+carried[0]-body[0],w.z+carried[2]-body[2]);
+            const bool near_it=w.dist<0?state.scene.BenchMoverAway(w.mover):d<=w.dist;
             w.t+=delta_seconds;
-            if(!known||d<=w.dist||w.t>=w.timeout){
+            if(!known||near_it||w.t>=w.timeout){
                 HPVR_LOGI("[hpvr.bench.waitnear] status=%s mover=%d point_now=%.2f,%.2f,%.2f body=%.2f,%.2f,%.2f distance=%.2f seconds=%.2f",
-                    !known?"NO_MOVER":d<=w.dist?"NEAR":"TIMEOUT",w.mover,w.x+carried[0],carried[1],w.z+carried[2],body[0],body[1],body[2],d,w.t);
+                    !known?"NO_MOVER":near_it?"NEAR":"TIMEOUT",w.mover,w.x+carried[0],carried[1],w.z+carried[2],body[0],body[1],body[2],d,w.t);
                 w={};++bench_walks_done;
             }
         }
@@ -2631,8 +2640,30 @@ bool XrVulkanSmoke::RenderFrame() {
         frame_error = true;
     }
     if (submit_projection) {
+        // The previous frame was handed to the runtime while the GPU still drew it, so that this frame's game step ran
+        // beside it. From here on the scene writes the buffers that frame read: it has to be finished first.
+        if (state.frame_in_flight >= 0) {
+            submit_projection = CheckVk(
+                vkWaitForFences(state.device, 1, &state.fences[static_cast<std::size_t>(state.frame_in_flight)], VK_TRUE, UINT64_MAX),
+                "vkWaitForFences(previous frame)");
+            if(submit_projection){
+                if(state.timing_pool){
+                    std::array<std::uint64_t,8> stamps{};
+                    if(vkGetQueryPoolResults(state.device,state.timing_pool,0,8,sizeof(stamps),stamps.data(),sizeof(std::uint64_t),VK_QUERY_RESULT_64_BIT)==VK_SUCCESS){
+                        const auto ms=[&](unsigned a,unsigned b){return TimestampMilliseconds(stamps[a],stamps[b],state.timestamp_bits,state.timestamp_period);};
+                        Smooth(state.performance.gpu_ms,ms(0,7));Smooth(state.performance.copy_ms,ms(4,5));
+                        Smooth(state.performance.gpu_eye[0],ms(0,1)+(state.frame_in_flight_history?ms(6,7):0));
+                        Smooth(state.performance.gpu_eye[1],ms(2,3));
+                    }
+                }
+                state.frame_in_flight=-1;
+                state.scene.RefreshErrorNotice();
+                if(state.frame_in_flight_performance)state.scene.SetPerformance(state.performance);
+                state.frame_in_flight_performance=false;
+            }
+        }
         VkFence fence = state.fences[image_index];
-        submit_projection =
+        submit_projection = submit_projection &&
             CheckVk(vkWaitForFences(state.device, 1, &fence, VK_TRUE, UINT64_MAX),
                     "vkWaitForFences") &&
             CheckVk(vkResetCommandBuffer(state.command_buffers[image_index], 0),
@@ -2730,19 +2761,10 @@ bool XrVulkanSmoke::RenderFrame() {
                         "vkResetFences") &&
                 CheckVk(vkQueueSubmit(state.queue, 1, &submit_info,
                                       state.fences[image_index]),
-                        "vkQueueSubmit") &&
-                CheckVk(vkWaitForFences(state.device, 1,
-                                        &state.fences[image_index], VK_TRUE,
-                                        UINT64_MAX),
-                        "vkWaitForFences(submit)");
-            if(submit_projection&&state.timing_pool){
-                std::array<std::uint64_t,8> stamps{};
-                if(vkGetQueryPoolResults(state.device,state.timing_pool,0,8,sizeof(stamps),stamps.data(),sizeof(std::uint64_t),VK_QUERY_RESULT_64_BIT)==VK_SUCCESS){
-                    const auto ms=[&](unsigned a,unsigned b){return TimestampMilliseconds(stamps[a],stamps[b],state.timestamp_bits,state.timestamp_period);};
-                    Smooth(state.performance.gpu_ms,ms(0,7));Smooth(state.performance.copy_ms,ms(4,5));
-                    Smooth(state.performance.gpu_eye[0],ms(0,1)+(clean_history?ms(6,7):0));
-                    Smooth(state.performance.gpu_eye[1],ms(2,3));
-                }
+                        "vkQueueSubmit");
+            if(submit_projection){
+                state.frame_in_flight=static_cast<int>(image_index);
+                state.frame_in_flight_history=scene_visible&&state.scene.ReflectionCaptureEnabled();
             }
             frame_error = frame_error || !submit_projection;
         }
@@ -2813,7 +2835,6 @@ bool XrVulkanSmoke::RenderFrame() {
     }
     if (submit_projection) {
         ++state.submitted_frames;
-        state.scene.RefreshErrorNotice();
         const double now=WallMs();if(state.perf_start==0)state.perf_start=now;
         ++state.perf_frames;
         if(now-state.perf_start>=1000){
@@ -2836,7 +2857,7 @@ bool XrVulkanSmoke::RenderFrame() {
                     if(std::isfinite(value)&&value>=0&&(i>=2||value<=100))*values[i]=value;
                 }
             }
-            state.scene.SetPerformance(p);
+            state.frame_in_flight_performance=true;
             HPVR_LOGI("[hpvr.quest.perf] fps=%.1f cpu_ms=%.2f gpu_ms=%.2f left_gpu_ms=%.2f right_gpu_ms=%.2f copy_gpu_ms=%.2f cpu_util=%.1f gpu_util=%.1f scale=%d extent=%ux%u",p.fps,p.cpu_ms,p.gpu_ms,p.gpu_eye[0],p.gpu_eye[1],p.copy_ms,p.cpu_util,p.gpu_util,p.scale,p.width,p.height);
             state.perf_start=now;state.perf_frames=0;
         }
@@ -2958,7 +2979,6 @@ void XrVulkanSmoke::UpdateVoicePlatform(ANativeActivity* activity){
     }
 }
 #endif
-bool XrVulkanSmoke::ConsumeCommunityRequest(){return state_->scene.ConsumeCommunityRequest();}
 
 bool XrVulkanSmoke::HasSession() const {
     return state_->session != XR_NULL_HANDLE;

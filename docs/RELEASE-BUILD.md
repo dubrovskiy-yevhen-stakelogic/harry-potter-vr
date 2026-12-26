@@ -1,6 +1,6 @@
 # Release build (Quest and PC VR)
 
-The current source targets **0.9.0**, Android version code **100**, with all 30
+The current source targets **0.9.1**, Android version code **102**, with all 30
 levels. One player ZIP holds the Quest APK, the PC VR build and the installer.
 It contains the port, third-party libraries and the licensed offline voice model,
 not HP game assets, decoded game audio, user recordings, saves or signing keys.
@@ -29,7 +29,7 @@ For an update, reuse the existing release signing identity. From the repository
 root, build into a new artifact directory:
 
 ```powershell
-.\tools\workspace\BUILD-QUEST-RELEASE.ps1 -OutputDirectory artifacts\quest-release-0.9.0
+.\tools\workspace\BUILD-QUEST-RELEASE.ps1 -OutputDirectory artifacts\quest-release-0.9.1
 ```
 
 Only a project's first release with no identity should use
@@ -53,8 +53,8 @@ cmake -S . -B build -G 'Visual Studio 17 2022' -A x64
 cmake --build build --config Release --target hpvr_hp1_package_graph hpvr_hp1_sound_probe hpvr_quest_frontend_probe hpvr_quest_intro_probe hpvr_quest_prepare_assets
 .\tools\workspace\BUILD-PCVR.ps1 -OpenXrRoot '<Khronos OpenXR SDK>'
 .\tools\workspace\PACKAGE-PLAYER.ps1 -HostBuildDirectory build -PcvrBuildDirectory build\pcvr `
-  -ApkPath artifacts\quest-release-0.9.0\HPVR-Quest-0.9.0.apk `
-  -OutputDirectory artifacts\HPVR-0.9.0
+  -ApkPath artifacts\quest-release-0.9.1\HPVR-Quest-0.9.1.apk `
+  -OutputDirectory artifacts\HPVR-0.9.1
 ```
 
 The packager reads the matching `RELEASE-METADATA.json`, checks the APK, refuses a

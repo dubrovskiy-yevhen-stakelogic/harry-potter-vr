@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.1
+
+Fixes and better performance. The whole campaign was also completed by automatic runs on a Quest 3, level by level up to the credits.
+
+**Fixes**
+
+- Harry no longer gets stuck at the end of a ledge when something beside it stops his step, for example in Sneak Down from the Tower. He slips off and can walk on.
+- Lifts no longer pull Harry down with them, or catch him from below when they pass him. This was most noticeable in the Lumos Challenge.
+- If a lift has moved into the place where Harry would be put back, he is put beside it and no longer faints.
+
+**Performance on Quest 3**
+
+- Heavy scenes run smoother. The slowest moments in the automatic runs, in frames per second: Charms Training from 54 to 70, Fireseed Caves from 55 to 71, Sneak Up to the Tower from 56 to 59 and Sneak Down from the Tower from 53 to 59.
+
+**Other**
+
+- The welcome page no longer has the button with an outdated link.
+
 ## 0.9.0
 
 All levels of the game are restored, on Quest and on PC. A full playthrough in a headset is not confirmed yet.

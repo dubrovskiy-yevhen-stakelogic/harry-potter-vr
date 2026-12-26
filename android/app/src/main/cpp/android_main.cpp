@@ -41,82 +41,6 @@ struct QuestHost {
     hpvr::quest::XrVulkanSmoke stereo_smoke{};
 };
 
-bool CheckCommunityJni(JNIEnv* env,const char* operation,bool value_ok=true) {
-    if (env->ExceptionCheck()) {
-        // Includes ActivityNotFoundException when no browser can handle VIEW.
-        // A dismissed/failed external intent must not poison the game thread.
-        env->ExceptionClear();
-        HPVR_LOGE("[hpvr.quest.community] status=FAILED operation=%s exception=YES",operation);
-        return false;
-    }
-    if (!value_ok) {
-        HPVR_LOGE("[hpvr.quest.community] status=FAILED operation=%s result=NULL",operation);
-        return false;
-    }
-    return true;
-}
-
-// Called only after ConsumeCommunityRequest(), which represents an explicit
-// OPEN DISCORD button click. Showing either notice never opens a browser.
-bool OpenDemoCommunity(ANativeActivity* activity) {
-    if (activity==nullptr || activity->vm==nullptr || activity->clazz==nullptr) {
-        HPVR_LOGE("[hpvr.quest.community] status=FAILED operation=activity result=MISSING");
-        return false;
-    }
-    struct JniScope {
-        JavaVM* vm=nullptr;
-        JNIEnv* env=nullptr;
-        bool attached=false,frame=false;
-        ~JniScope() {
-            if (frame) env->PopLocalFrame(nullptr);
-            if (attached && vm->DetachCurrentThread()!=JNI_OK)
-                HPVR_LOGE("[hpvr.quest.community] status=FAILED operation=detach");
-        }
-    } jni;
-    jni.vm=activity->vm;
-    jint status=jni.vm->GetEnv(reinterpret_cast<void**>(&jni.env),JNI_VERSION_1_6);
-    if (status==JNI_EDETACHED) {
-        status=jni.vm->AttachCurrentThread(&jni.env,nullptr);
-        jni.attached=status==JNI_OK;
-    }
-    if (status!=JNI_OK || jni.env==nullptr) {
-        HPVR_LOGE("[hpvr.quest.community] status=FAILED operation=attach result=%d",status);
-        return false;
-    }
-    JNIEnv* env=jni.env;
-    if (!CheckCommunityJni(env,"entry")) return false;
-    const jint frame_status=env->PushLocalFrame(16);
-    jni.frame=frame_status==JNI_OK;
-    if (!CheckCommunityJni(env,"local_frame",jni.frame)) return false;
-
-    jclass uri_class=env->FindClass("android/net/Uri");
-    if (!CheckCommunityJni(env,"uri_class",uri_class!=nullptr)) return false;
-    jmethodID parse=env->GetStaticMethodID(uri_class,"parse","(Ljava/lang/String;)Landroid/net/Uri;");
-    if (!CheckCommunityJni(env,"uri_parse",parse!=nullptr)) return false;
-    jstring url=env->NewStringUTF(hpvr::quest::kCommunityUrl);
-    if (!CheckCommunityJni(env,"url",url!=nullptr)) return false;
-    jobject uri=env->CallStaticObjectMethod(uri_class,parse,url);
-    if (!CheckCommunityJni(env,"parse_url",uri!=nullptr)) return false;
-
-    jclass intent_class=env->FindClass("android/content/Intent");
-    if (!CheckCommunityJni(env,"intent_class",intent_class!=nullptr)) return false;
-    jmethodID constructor=env->GetMethodID(intent_class,"<init>","(Ljava/lang/String;Landroid/net/Uri;)V");
-    if (!CheckCommunityJni(env,"intent_constructor",constructor!=nullptr)) return false;
-    jstring action=env->NewStringUTF("android.intent.action.VIEW");
-    if (!CheckCommunityJni(env,"action_view",action!=nullptr)) return false;
-    jobject intent=env->NewObject(intent_class,constructor,action,uri);
-    if (!CheckCommunityJni(env,"intent",intent!=nullptr)) return false;
-
-    jclass activity_class=env->GetObjectClass(activity->clazz);
-    if (!CheckCommunityJni(env,"activity_class",activity_class!=nullptr)) return false;
-    jmethodID start_activity=env->GetMethodID(activity_class,"startActivity","(Landroid/content/Intent;)V");
-    if (!CheckCommunityJni(env,"start_activity_method",start_activity!=nullptr)) return false;
-    env->CallVoidMethod(activity->clazz,start_activity,intent);
-    if (!CheckCommunityJni(env,"start_activity")) return false;
-    HPVR_LOGI("[hpvr.quest.community] status=REQUESTED source=EXPLICIT_BUTTON action=VIEW");
-    return true;
-}
-
 bool ValidatePortableCore() {
     const std::uint32_t wand_abi = hpvr_wand_abi_version();
     const std::uint32_t gesture_abi = hpvr_hp1_gesture_abi_version();
@@ -479,9 +403,6 @@ HPVR_LOGI("[hpvr.quest.host] status=ENTER abi=arm64-v8a gate=C38 loading=WARNER_
             break;
         }
         host.stereo_smoke.UpdateVoicePlatform(app->activity);
-        if (host.stereo_smoke.ConsumeCommunityRequest()) {
-            OpenDemoCommunity(app->activity);
-        }
     }
 
     DestroyOpenXr(host);

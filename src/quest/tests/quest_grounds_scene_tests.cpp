@@ -162,6 +162,29 @@ int main(int argc,char** argv){try{
         check(run(plants,walls,{0,.25F,1})==0,"plant cannot extend attack through closed scenery");
         check(RestoreGrounds(plants,SaveGrounds(plants)),"plant timing checkpoint accepted");
     }
+    {
+        // The short list around a walker answers its step tests exactly as the whole level does.
+        std::uint32_t seed=7;const auto roll=[&](float low,float high){seed=seed*1664525U+1013904223U;return low+(high-low)*float(seed>>8)/16777215.F;};
+        std::vector<CollisionTriangle> world;
+        for(unsigned i=0;i<6000;++i){const std::array<float,3> a{roll(-12,12),roll(-4,3),roll(-12,12)};const float size=i%50?1.5F:20.F;
+            const auto corner=[&]{return std::array<float,3>{a[0]+roll(-size,size),a[1]+roll(-size,size)*(i%3?.1F:1.F),a[2]+roll(-size,size)};};
+            world.push_back(Tri(a,corner(),corner()));}
+        unsigned blocked=0,floors=0;std::size_t kept=0;std::vector<std::vector<CollisionTriangle>> near;
+        for(unsigned n=0;n<400;++n){
+            auto g=Fixture();auto& w=g.walkers[0];w.speed=roll(.5F,10);w.radius=roll(.1F,.6F);w.height=roll(.05F,1);
+            auto cast=Cast();cast[0].base_origin={roll(-10,10),roll(-2,2),roll(-10,10)};const float dt=roll(.005F,.05F);
+            GatherWalkerCollision(g,cast,world,dt,near);kept+=near[0].size();
+            const auto p=cast[0].base_origin;const float turn=roll(0,kTau),step=w.speed*dt,reach=step+w.radius+.002F;
+            const std::array<float,3> dir{std::sin(turn),0,std::cos(turn)};
+            const auto raised=AddVector(p,{0,std::max(.12F,w.height),0}),ahead=AddVector(raised,ScaleVector(dir,step));
+            for(const auto& from:{raised,ahead}){const float all=BasicRayDistance(world,from,dir),some=BasicRayDistance(near[0],from,dir);
+                check(all<reach?some==all:some>=reach,"short list blocks a walker exactly as the level does");blocked+=all<reach;}
+            float a=0,b=0;const auto foot=AddVector(AddVector(p,ScaleVector(dir,step)),{0,.3F,0});
+            const bool full=FindPropGroundBelow(world,foot,&a),part=FindPropGroundBelow(near[0],foot,&b);
+            check(full==part&&(!full||a==b),"short list finds the same floor");floors+=full;
+        }
+        check(blocked>40&&blocked<760&&floors>40&&kept<400U*2000U,"the random level blocks some steps and the lists are short");
+    }
     auto s=Fixture();check(TriggerGroundsPatrol(s,40)&&s.points.at(1).next==3,"opening gate reroutes next patrol segment");
     s.speech_next[752]=2;auto restored=Fixture();check(RestoreGrounds(restored,SaveGrounds(s))&&restored.points.at(1).next==3&&restored.speech_next[752]==2,"gate and dialogue state survive reload");
     const auto good=SaveGrounds(restored);check(!RestoreGrounds(restored,good+" junk")&&SaveGrounds(restored)==good,"corrupt save rejects transactionally");

@@ -107,6 +107,10 @@ bool QuestScene::BenchFloorAt(const std::array<float,3>& body,float* floor) cons
 }
 // `jumpto ... @ref` / `waitnear ref ...`: how far a mover (actor reference) has carried a point from its key 0
 // (the bench coordinates of a pad are taken at key 0, as `dump` lists the movers). Read only.
+bool QuestScene::BenchMoverAway(std::int32_t reference) const{
+    for(const auto& door:state_->doors)if(door.actor_reference==reference)return door.phase>.02F;
+    return false;
+}
 bool QuestScene::BenchMoverDelta(std::int32_t reference,std::array<float,3>* delta) const{
     for(const auto& door:state_->doors){
         if(door.actor_reference!=reference)continue;

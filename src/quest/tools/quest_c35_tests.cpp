@@ -25,8 +25,6 @@ int main(int argc,char** argv){try{
     f.selection=kVrMenuRowCount-1;f.Input(0,false,false);Check(f.Input(0,true,false)==FrontAction::Resume&&!f.Visible(),"last row closes settings");
     f.ShowNotice(false);Check(f.FloatingPanel()&&f.WorldVisible()&&f.PausesWorld(),"welcome stays in world and holds quest until read");
     Check(f.Input(0,true,false)==FrontAction::None&&f.DemoNotice(),"held trigger cannot skip notice");
-    f.Input(0,false,false);f.selection=1;
-    Check(f.Input(0,true,false)==FrontAction::OpenCommunity&&f.DemoNotice(),"Discord is explicit action, notice remains");
     f.Input(0,false,false);f.Input(0,false,true);
     Check(!f.Visible()&&ReadVrSettings(dir).welcome_seen,"welcome dismissal persists once across slots");
     f.ShowNotice(true);Check(f.screen==FrontScreen::ReleaseEnd&&f.WorldVisible(),"end panel available even after welcome seen");
@@ -34,7 +32,6 @@ int main(int argc,char** argv){try{
         f.screen=screen;f.selection=0;
         for(const auto& q:f.Quads())Check(q.x>=0&&q.y>=0&&q.x+q.w<=640.01F&&q.y+q.h<=480.01F,"panel content stays within window");
     }
-    Check(std::string(kCommunityUrl)=="https://discord.com/channels/747967102895390741/1547254536203407390","exact Discord channel");
     WelcomeFirstStep motion;
     Check(!motion.Update(false,true,{0,0,0})&&!motion.Update(true,false,{0,0,0}),"menu and idle cannot welcome");
     Check(!motion.Update(true,true,{0,0,0})&&!motion.Update(true,true,{0,.2F,0}),"no greeting from vertical/head movement");

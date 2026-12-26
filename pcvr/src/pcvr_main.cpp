@@ -468,11 +468,6 @@ int wmain(int argc, wchar_t** argv) {
             Sleep(20);
         }
         host.stereo_smoke.UpdateVoicePlatform(host.voice_model);
-        if (host.stereo_smoke.ConsumeCommunityRequest()) {
-            // Explicit OPEN DISCORD button only.
-            ShellExecuteA(nullptr, "open", hpvr::quest::kCommunityUrl, nullptr, nullptr, SW_SHOWNORMAL);
-            HPVR_LOGI("[hpvr.quest.community] status=REQUESTED source=EXPLICIT_BUTTON");
-        }
     }
 
     for (const HostEvent event : {HostEvent::FocusLost, HostEvent::Pause, HostEvent::Stop, HostEvent::Destroy})

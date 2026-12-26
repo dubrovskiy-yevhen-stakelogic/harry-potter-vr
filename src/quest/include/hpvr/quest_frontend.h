@@ -146,7 +146,7 @@ enum class FrontScreen { Main, Slots, Slot, Replace, Story, Game, Pause, Stub, C
     LevelSummary /* between-level report card */,
     Credits /* FECreditsPage after the end-game folio */,
     Quidditch /* FEQuidMatchPage: broomstick practice (the league maps are not ported) */ };
-enum class FrontAction { None, NewGame, Continue, StoryDone, SaveMenu, SkipScene, Resume, BeginLevel, OpenCommunity, StartSelectedLevel,
+enum class FrontAction { None, NewGame, Continue, StoryDone, SaveMenu, SkipScene, Resume, BeginLevel, StartSelectedLevel,
     ContinueTravel /* LevelSummary dismissed; travel to level_ui.summary.to_map */,
     InterludeNext /* trigger on a map interlude's page */,
     StartBroomPractice /* FEQuidMatchPage StartPracticeButton: Lev_Tut2, PM_MenuDirect */,
