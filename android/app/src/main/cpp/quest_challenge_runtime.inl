@@ -64,6 +64,10 @@ void QuestScene::RequestLevelTravel(std::string_view stem){
 }
 void QuestScene::RebuildChallengeCollision(){
     auto& s=*state_;if(s.map_id==0)return;
+    const bool posed_once=HPVR_PERF_SWITCH("cpu1",1)!=0;
+    if(posed_once)s.collision_triangles.resize(RebuildMoverTail(s.doors,s.challenge.mover_triangles,s.challenge.collision_base,s.mover_collision,s.collision_triangles));
+    else {
+    s.mover_collision.Forget();
     s.collision_triangles.resize(s.challenge.collision_base);
     for(std::size_t i=0;i<std::min(s.doors.size(),s.challenge.mover_triangles.size());++i){
         auto& door=s.doors[i];
@@ -88,11 +92,13 @@ void QuestScene::RebuildChallengeCollision(){
         }
         door.collision_count=s.collision_triangles.size()-door.collision_first;
     }
+    }
     if(HasCharmsScene(s.map_id))AppendCharmsCollision(s.charms,s.collision_triangles);
     s.fire1.floor_cache.clear();  // seed floor probes follow the rebuilt collision
     if(HasFluffyBoss(s.map_id))(void)AppendFluffyBlockers(s.fluffy,s.collision_triangles);
     if(HasChessBoard(s.map_id))AppendChessBlockers(s.chess,s.collision_triangles);  // BlockAll walls
     if(HasFinaleRuntime(s.map_id)){AppendFinaleBlockers(s.finale,s.collision_triangles);s.finale.blocker_signature=FinaleBlockerSignature(s.finale);}  // columns, gargoyles
+    if(HPVR_PERF_SWITCH("grid",1))IndexSceneCollision(s,posed_once);else s.collision_grid.DropTail();
     s.challenge.collision_dirty=false;
 }
 template<class SceneState>
@@ -134,6 +140,7 @@ std::string InitialChallengeWorldSnapshot(const SceneState& state){
 void QuestScene::RestoreTransferredProgress(const ProgressSave& progress,unsigned slot){
     state_->house_point_hud.Reset(progress.house_points[campaign::kGryffindor]);
     auto& s=*state_;
+    const auto near_level=UseCollisionGrid(s);
     if(progress.map_id!=s.map_id||(slot>=3&&!(slot==kPracticeSlot&&s.map_id==kBroomstickTrainingMapId)))return;
     // Death and checkpoint restore: drop the pooled one-shots (a door creak, a
     // creature line) queued or playing before the restore, as SkipOpening and the broom
@@ -695,7 +702,7 @@ void QuestScene::AdvanceChallenge(float seconds){
         }
         if(!owl.scroll_visible||ChallengeCollected(p,owl.actor))continue;
         float ground=-std::numeric_limits<float>::infinity();
-        for(const auto& triangle:s.collision_triangles){float height;
+        for(const auto& triangle:collision::NearPoint(s.collision_triangles,owl.scroll[0],owl.scroll[2])){float height;
             if(triangle.normal[1]>=kWalkableNormalY&&CollisionTriangleHeightAtXZ(triangle,owl.scroll[0],owl.scroll[2],&height)&&
                 height<=owl.scroll[1])ground=std::max(ground,height);
         }
@@ -1362,6 +1369,7 @@ void QuestScene::AdvanceChallenge(float seconds){
                 (void)s.audio.PlayWorldEffect(*sound,std::clamp(1.2F/(1+distance*.25F),.15F,.9F));
         }
     }
+    const bool posed_once=HPVR_PERF_SWITCH("cpu1",1)!=0;
     bool moved=false;std::vector<std::size_t> crushing,encroaching;std::size_t encroach_base=SIZE_MAX;
     std::array<float,3> base_velocity{};  // Base.Velocity of the mover Harry stands on
     if(!IsCutscenePlaying())mover_riders::puppet_ride_mover=-1;  // the next cutscene ride logs again
@@ -1372,7 +1380,10 @@ void QuestScene::AdvanceChallenge(float seconds){
         auto old_transform=movers::BuildTransform(d.placement,old_pose);
         old_transform.translation=AddVector(old_transform.translation,old_grid);
         bool supported=false;
-        if(!s.jump.active&&!s.climb.active&&!IsCutscenePlaying()){
+        if(posed_once&&i<s.mover_collision.bodies.size()){
+            if(!s.jump.active&&!s.climb.active&&!IsCutscenePlaying())
+                supported=StandsOnMover(s.mover_collision.bodies[i],d,c.mover_triangles[i],body,[&]{return GridUnderside(old_transform,c.mover_triangles[i])+.06F;});
+        }else if(!s.jump.active&&!s.climb.active&&!IsCutscenePlaying()){
             const float foot=body[1]-kPlayerCapsuleHalfHeightMeters;
             // A grid block stands on the floor beside Harry: its underside is level with his feet but never carries him.
             const float underside=d.grid?GridUnderside(old_transform,c.mover_triangles[i])+.06F:-std::numeric_limits<float>::infinity();

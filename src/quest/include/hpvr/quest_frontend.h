@@ -1,6 +1,8 @@
 #pragma once
 #include "hpvr/hp1_gesture.h"
 #include "hpvr/quest_vr_settings.h"
+#include "hpvr/quest_vr_panel.h"
+#include "hpvr/quest_performance.h"
 #include "hpvr/quest_welcome.h"
 #include "hpvr/quest_maps.h"
 #include "hpvr/quest_house_point_hud.h"
@@ -150,15 +152,8 @@ enum class FrontAction { None, NewGame, Continue, StoryDone, SaveMenu, SkipScene
     ContinueTravel /* LevelSummary dismissed; travel to level_ui.summary.to_map */,
     InterludeNext /* trigger on a map interlude's page */,
     StartBroomPractice /* FEQuidMatchPage StartPracticeButton: Lev_Tut2, PM_MenuDirect */,
-    EndGameNext /* trigger or B on the end-game folio or credits (flow::FrontendFlow::Input) */ };
-inline constexpr unsigned kVrTurningRow=9;
-inline constexpr unsigned kVrTurnSpeedRow=10;
-inline constexpr unsigned kVrControlsRow=11;
-inline constexpr unsigned kVrGpuBoostRow=12;
-inline constexpr unsigned kVrSubtitlesRow=13;
-inline constexpr unsigned kVrMenuRowCount=15; // RETURN is last
-inline constexpr unsigned kControlsPageCount=6;
-inline constexpr float VrMenuRowY(unsigned row){return 106.0F+19.0F*float(row);} // 15 rows above the hints
+    EndGameNext /* trigger or B on the end-game folio or credits (flow::FrontendFlow::Input) */,
+    RecenterView /* a row of the VR menu */ };
 struct FrontQuad {
     float x=0,y=0,w=0,h=0,u=0,v=0,uw=1,vh=1;
     std::uint32_t texture=0, tint=0xffffff;
@@ -196,6 +191,14 @@ public:
     unsigned vr_return_selection=0;
     bool vr_save_failed=false;
     bool debug_pinned=false; // Transient overlay, never written to a save.
+    // The VR menu (quest_vr_menu.cpp). `selection` is the row on vr_page.
+    vrmenu::Page vr_page=vrmenu::Page::Root;
+    std::array<unsigned,vrmenu::kPageCount> vr_rows{}; // the row last used on every page
+    unsigned voice_status=0;
+    bool vr_has_xy=true; // name the X and Y buttons at the bottom
+    PerformanceSnapshot performance;
+    FrontAction VrInput(const vrmenu::Input& input);
+    vrpanel::View VrView() const; // also the pinned performance panel
     levels::LevelSelectState level_ui; // page, unlocks, entry and summary.
     // show the between-level summary for an exit to `to_map`.
     void ShowLevelSummary(unsigned to_map);
@@ -208,13 +211,6 @@ public:
     void ShowEndGameFolio(bool secret_card);
     void ShowCredits();
     void FinishEndGame();
-    std::vector<FrontQuad> VrValueQuads(int value,bool scale) const;
-    std::vector<FrontQuad> VrRefreshQuads(int hz) const;
-    std::vector<FrontQuad> VrTurningQuads(bool smooth) const;
-    std::vector<FrontQuad> VrGpuBoostQuads(bool enabled) const;
-    std::vector<FrontQuad> VrSubtitleQuads(int setting) const;
-    std::vector<FrontQuad> VrTurnSpeedQuads(int degrees) const;
-    std::vector<FrontQuad> VrVoiceStatusQuads(unsigned status) const;
     // Status 4 reads "SAY <word>"; the other statuses are the same for every spell.
     std::vector<FrontQuad> VoiceAimQuads(unsigned status, std::string_view word="FLIPENDO") const;
     std::string message;
@@ -275,6 +271,8 @@ public:
 private:
     bool confirm_down_=false,back_down_=false,stick_down_=false;
     bool horizontal_down_=false;
+    vrmenu::Navigation vr_navigation;
+    void OpenVrPage(vrmenu::Page page);
 };
 inline constexpr std::size_t kErrorNoticeColumns=54;
 inline constexpr std::size_t kErrorNoticeLines=12;

@@ -13,6 +13,8 @@
 // Pure and host-tested (quest_perf_budget_tests.cpp); the cook is untouched, so
 // no CookRevision moves, and maps 0-5 (UsesPreviewDrawCulling false) are not culled. Quest build
 // only (RendererCullsRow): PCVR draws every preview row unchanged.
+// The world part describes the old path (switch static=0). The static world
+// (quest_static_world.h) culls the world and the actors on every map, on PCVR too.
 #include "hpvr/quest_maps.h"
 
 #include <algorithm>
@@ -43,7 +45,8 @@ inline constexpr Budget kQuest3Budget{};
 // The reductions are Quest-only: the PCVR build (HPVR_PCVR, same quest_scene.cpp)
 // keeps the full world draw, every torch and per-draw submission, so PCVR
 // visuals do not change. The only lossy step on Quest is the sub-pixel far skip.
-#if defined(HPVR_PCVR)
+// HPVR_BENCH_QUEST_DRAW: a PC bench build that draws along the headset path.
+#if defined(HPVR_PCVR)&&!defined(HPVR_BENCH_QUEST_DRAW)
 inline constexpr bool kQuestDrawReductions=false;
 #else
 inline constexpr bool kQuestDrawReductions=true;
@@ -122,7 +125,7 @@ inline constexpr float kMinimumAngularRadius=.0007F;
 // tags them with this bit; hogwarts.vert draws them at in_position+eye. Their
 // cooked position says nothing about where they appear, so the frustum and
 // sub-pixel tests must never see them. quest_scene.cpp static_asserts the
-// value against kBroomSkyFlag and the wiring test pins the shader bit.
+// value against kBroomSkyFlag and quest_perf_budget_tests looks for the bit in the shader.
 inline constexpr std::uint32_t kEyeRelativeSkyFlag=0x08000000U;
 // always: never culled (eye-relative sky); its bounds stay invalid.
 struct WorldChunk { std::uint32_t first{},count{}; Bounds bounds; bool always{}; };

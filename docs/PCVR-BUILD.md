@@ -15,7 +15,7 @@ Windows with OpenXR `XR_KHR_vulkan_enable2`. Android-only pieces are swapped for
 Shared-source changes are guarded by `__ANDROID__` / `_WIN32` / `HPVR_PCVR`, so
 the Quest APK keeps its behaviour. PCVR additions: suggested bindings for
 Index, WMR and Vive controllers, and **both grips + B** for the VR menu
-(SteamVR reserves the left Menu button).
+beside holding the left Menu button (SteamVR may reserve it).
 
 ## Build
 

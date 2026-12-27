@@ -9,7 +9,9 @@ struct SurfacePassGpu {
     surface_pass::Pass<GpuVertex> pass;
     VkBuffer buffer=VK_NULL_HANDLE;
     VkDeviceMemory memory=VK_NULL_HANDLE;
+    VkDeviceSize bytes=0;
     VkPipeline translucent=VK_NULL_HANDLE,modulated=VK_NULL_HANDLE,sky=VK_NULL_HANDLE;
+    VkPipeline sky_behind=VK_NULL_HANDLE;  // the same sheets where nothing else was drawn (quest_sky_window.inl)
 };
 
 // Clock shared by auto-pan, wet ripple and fire frames; only the dark-light slot 1 colour is free on
@@ -19,14 +21,20 @@ void SetSurfaceClock(AuthoredDarkLightPush& push,double seconds){
     push.color_strength[1]={float(clock),float(std::fmod(std::floor(clock*surface_pass::kFlipbookFramesPerSecond),surface_pass::kFlipbookFrames)),0,0};
 }
 
+// Flags of one vertex as the shaders see them.
+std::uint32_t UploadedSurfaceFlags(const GpuVertex& v,bool world,bool mover,bool hide_sky){
+    auto flags=surface_pass::GpuFlags(v.polygon_flags,world,mover,v.has_lightmap!=0);
+    if((world||mover)&&(surface_pass::BlendOf(v.polygon_flags)!=surface_pass::Blend::opaque||
+        (hide_sky&&(flags&surface_pass::kSky))))flags|=surface_pass::kInvisible;
+    else flags&=~surface_pass::kTranslucent;  // mirrors stay opaque: their alpha is the wood mask, not a cover
+    return flags;
+}
+
 // Uploaded copy of the scene vertices: `mapped` already holds `vertices`.
 void PatchSurfaceVertices(const std::vector<GpuVertex>& vertices,std::uint32_t world_count,const std::vector<DoorDraw>& doors,
     bool hide_sky,GpuVertex* mapped){
     const auto patch=[&](std::size_t i,bool world,bool mover){
-        auto flags=surface_pass::GpuFlags(vertices[i].polygon_flags,world,mover,vertices[i].has_lightmap!=0);
-        if((world||mover)&&(surface_pass::BlendOf(vertices[i].polygon_flags)!=surface_pass::Blend::opaque||
-            (hide_sky&&(flags&surface_pass::kSky))))flags|=surface_pass::kInvisible;
-        else flags&=~surface_pass::kTranslucent;  // mirrors stay opaque: their alpha is the wood mask, not a cover
+        const auto flags=UploadedSurfaceFlags(vertices[i],world,mover,hide_sky);
         if(flags!=vertices[i].polygon_flags)mapped[i].polygon_flags=flags;
     };
     for(std::size_t i=0;i<vertices.size();++i)patch(i,i<world_count,false);
@@ -44,7 +52,8 @@ bool CreateSurfacePass(VkPhysicalDevice physical_device,VkDevice device,const st
     if(gpu->pass.empty())return true;
     const VkDeviceSize bytes=gpu->pass.vertices.size()*sizeof(GpuVertex);
     void* mapped=nullptr;
-    if(!CreateBuffer(physical_device,device,bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+    gpu->bytes=bytes;
+    if(!CreateBuffer(physical_device,device,bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,&gpu->buffer,&gpu->memory)||
         !CheckVk(vkMapMemory(device,gpu->memory,0,bytes,0,&mapped),"vkMapMemory(surface pass)"))return false;
     std::memcpy(mapped,gpu->pass.vertices.data(),static_cast<std::size_t>(bytes));
@@ -69,12 +78,14 @@ bool CreateSurfacePipelines(VkDevice device,const VkGraphicsPipelineCreateInfo& 
     attachment.srcColorBlendFactor=VK_BLEND_FACTOR_ONE;attachment.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     depth.depthTestEnable=VK_FALSE;rasterization.cullMode=VK_CULL_MODE_NONE;
     ok=CheckVk(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&info,nullptr,&gpu->sky),"vkCreateGraphicsPipelines(sky sheets)")&&ok;
+    depth.depthTestEnable=VK_TRUE;
+    ok=CheckVk(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&info,nullptr,&gpu->sky_behind),"vkCreateGraphicsPipelines(sky sheets behind)")&&ok;
     depth=old_depth;attachment=old_attachment;rasterization=old_raster;
     return ok;
 }
 
 void DestroySurfacePass(VkDevice device,SurfacePassGpu* gpu){
-    for(auto pipeline:{gpu->translucent,gpu->modulated,gpu->sky})if(pipeline)vkDestroyPipeline(device,pipeline,nullptr);
+    for(auto pipeline:{gpu->translucent,gpu->modulated,gpu->sky,gpu->sky_behind})if(pipeline)vkDestroyPipeline(device,pipeline,nullptr);
     if(gpu->buffer)vkDestroyBuffer(device,gpu->buffer,nullptr);
     if(gpu->memory)vkFreeMemory(device,gpu->memory,nullptr);
     *gpu={};

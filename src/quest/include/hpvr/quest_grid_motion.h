@@ -7,6 +7,8 @@
 #include <limits>
 #include <optional>
 
+#include "hpvr/quest_collision_grid.h"
+
 namespace hpvr::quest::grid_motion {
 using Vec = std::array<float,3>;
 struct Bounds { Vec minimum{},maximum{}; };
@@ -100,7 +102,11 @@ Hit Sweep(const Triangles& triangles,const Bounds& box,const Vec& move,std::size
     const auto world_move=Yaw(move,frame_yaw);
     const float move_length=std::sqrt(Dot(move,move));
     const auto centre=Scale(Add(box.minimum,box.maximum),.5F);
-    for(std::size_t i=0;i<triangles.size();++i){
+    const auto reach=[&](unsigned a){return std::array<float,2>{std::min(world_box.minimum[a],world_box.minimum[a]+world_move[a])-1e-5F,
+        std::max(world_box.maximum[a],world_box.maximum[a]+world_move[a])+1e-5F};};
+    const auto across=reach(0),deep=reach(2);
+    for(const auto& near:collision::Near(triangles,across[0],across[1],deep[0],deep[1])){
+        const auto i=static_cast<std::size_t>(&near-std::data(triangles));
         if(i>=skip_first&&i-skip_first<skip_count)continue;
         if(support_only&&std::abs(triangles[i].normal[1])<.55F)continue;
         float fraction=1;

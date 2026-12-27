@@ -137,7 +137,8 @@ float ChallengeBeanSweepFraction(const std::vector<CollisionTriangle>& collision
     constexpr float radius=.065F;
     constexpr std::array<std::array<float,3>,7> offsets{{{0,0,0},{radius,0,0},{-radius,0,0},
         {0,radius,0},{0,-radius,0},{0,0,radius},{0,0,-radius}}};
-    for(const auto& triangle:collision){
+    for(const auto& triangle:collision::Near(collision,std::min(from[0],to[0])-radius,std::max(from[0],to[0])+radius,
+            std::min(from[2],to[2])-radius,std::max(from[2],to[2])+radius)){
         bool overlap=true,source_triangle=true;
         for(unsigned axis=0;axis<3;++axis){
             if(triangle.maximum[axis]<std::min(from[axis],to[axis])-radius||
@@ -260,7 +261,7 @@ ChallengeProp BeanSpawnerSource(const BeanDraw& bean,const std::vector<Challenge
 // Highest walkable floor under `point` (30 m down), the source's own shell ignored.
 std::optional<float> RewardFloorBelow(const std::vector<CollisionTriangle>& collision,const ChallengeProp& source,const std::array<float,3>& point){
     float floor=-std::numeric_limits<float>::infinity();
-    for(const auto& triangle:collision){
+    for(const auto& triangle:collision::NearPoint(collision,point[0],point[2])){
         if(std::abs(triangle.normal[1])<kWalkableNormalY)continue;
         bool inside_source=true;
         for(unsigned axis=0;axis<3;++axis)

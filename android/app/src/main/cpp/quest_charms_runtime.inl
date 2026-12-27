@@ -204,6 +204,7 @@ void QuestScene::AdvanceCharms(float seconds){
         if(block.offset!=old){
             // Later blocks in this frame see the current shape, not last frame's
             // pose. The range remains available for exact self-exclusion.
+            s.collision_grid.DropTail();
             for(std::size_t index=block.collision_first;index<s.collision_triangles.size()&&
                 index-block.collision_first<block.collision_count;++index){
                 auto& triangle=s.collision_triangles[index];

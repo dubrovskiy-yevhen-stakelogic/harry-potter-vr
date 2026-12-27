@@ -122,10 +122,13 @@ bypass a signing-key mismatch: that can erase saves and imported data.
 | Turn (snap or smooth, selected in VR settings) | Right stick left / right |
 | Jump | A |
 | Aim, cast, draw a gesture or confirm | Right trigger |
-| Game pause / back | B, or left Menu without both grips held |
-| VR menu, including during cutscenes | Hold both grips and press left Menu (on PC VR also both grips + B) |
-| Select VR menu item | Left stick up / down |
-| Adjust value | Left stick left / right |
+| Game pause / back | B, or a short press of left Menu |
+| VR menu, including during cutscenes | Hold left Menu for one second (or hold both grips and press Menu; on PC VR also both grips + B) |
+| Move in the VR menu | Either stick up / down |
+| Change a value | Right trigger next, left trigger previous; A next, and round to the first |
+| Open a page, start an action | A or right trigger |
+| Previous / next page of settings | X / Y |
+| Back / close the VR menu | B / hold Menu again, or tap it |
 
 **CLASSIC:** hold the trigger to aim, then release. An eligible target displays
 the appropriate spell symbol. You can change targets before releasing.
@@ -146,7 +149,7 @@ Hoops allow a small VR aiming margin, but you must still fly through them.
 
 ## Settings and limitations
 
-Defaults: render scale **100%**, SSR **30**, refresh rate **90 Hz**, difficulty
+Defaults: render scale **100%**, WOOD FLOOR REFLECTIONS (SSR) **30%**, refresh rate **90 Hz**, difficulty
 **RELAXED**, cutscenes **HARRY 1ST PERSON**, casting **CLASSIC**. Voice casting
 and voice hints are off. Turning defaults to **SNAP**; select **SMOOTH** and
 adjust **TURN SPEED** from 30 to 180 degrees/second in the VR menu. Settings

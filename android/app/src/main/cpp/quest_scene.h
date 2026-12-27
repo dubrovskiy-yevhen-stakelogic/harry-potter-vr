@@ -46,8 +46,13 @@ public:
                                  VkDevice device,
                                  VkQueue queue,
                                  std::uint32_t queue_family,
-                                 VkRenderPass render_pass,unsigned width,unsigned height,VkFormat color,VkFormat depth,unsigned frame_count);
-    void PrepareReflections(const Matrix4& matrix,unsigned width,unsigned height,bool active);
+                                 VkRenderPass render_pass,unsigned width,unsigned height,unsigned mirror_width,unsigned mirror_height,
+                                 VkFormat color,VkFormat depth,unsigned frame_count);
+    // New eye images: the reflection history takes their size. The GPU must be idle; a failure changes nothing.
+    [[nodiscard]] bool ResizeReflections(unsigned width,unsigned height,VkFormat color,VkFormat depth);
+    // eyes: view-projection of the left and the right eye. No frame may be in flight.
+    void PrepareReflections(std::span<const Matrix4> eyes,unsigned width,unsigned height,bool active);
+    void RecordReflections(VkCommandBuffer command,std::span<const Matrix4> eyes);
     bool ReflectionCaptureEnabled() const;
     void CaptureReflections(VkCommandBuffer command,VkImage color,VkImage depth,const Matrix4& matrix,unsigned width,unsigned height);
     VrSettings GetVrSettings() const;
@@ -62,6 +67,8 @@ public:
     unsigned LessonRound() const;
     void UpdateExitTracking(const ViewPose& local_head,const ViewPose& reference,bool valid);
     void ToggleVrMenu();
+    bool VrMenuOpen() const;
+    bool TakeRecenterRequest();  // RECENTER VIEW was chosen
     void SetPerformance(const PerformanceSnapshot& performance);
     // Rebuilds the main-menu error text; call only while the GPU is idle.
     void RefreshErrorNotice();
@@ -86,11 +93,13 @@ public:
         std::uint32_t height,
         const std::array<float, 16>& view_projection,
         const GestureGuide& guide) const;
+    // The particle vertices are the same for both eyes. uploaded: the GPU may already draw the first eye from them,
+    // so they are not written again.
     void RecordSpellDraw(
         VkCommandBuffer command_buffer,
         std::uint32_t width,
         std::uint32_t height,
-        const std::array<float, 16>& view_projection) const;
+        const std::array<float, 16>& view_projection,bool uploaded=false) const;
     void SetWandDrawing(bool drawing);
     void UpdateBasicCast(const ViewPose& wand, bool tracked, bool held, float seconds);
     void UpdateJumpInput(bool held,float seconds);
@@ -100,7 +109,7 @@ public:
     void UpdatePlayerPose(const ViewPose& head,float yaw,const std::array<float,3>& capsule_center);
     void RecordHudDraw(VkCommandBuffer command_buffer,const Matrix4& view_projection) const;
     void RecordDeathFade(VkCommandBuffer command_buffer) const;
-    void UpdateFrontEnd(const LocomotionInput& input,bool confirm,bool back,const ViewPose& head,float yaw);
+    void UpdateFrontEnd(const LocomotionInput& input,bool confirm,bool back,const ViewPose& head,float yaw,const vrmenu::Input* vr_input=nullptr);
     void UpdateFrontPresentation(const ViewPose& rendered_head,const ViewPose* cinematic_rig,bool first_person,bool recapture);
     bool ConsumePlayerPlacement(std::array<float,3>* position,float* yaw);
     bool ConsumePlayerTransport(std::array<float,3>* displacement);
@@ -132,7 +141,7 @@ public:
     [[nodiscard]] bool BenchBossDefeated() const;  // `waitboss`
     [[nodiscard]] bool BenchCorridorActive() const;  // `waitboss corridor`
     void BenchEvent(const std::string& name);
-#ifdef HPVR_PCVR  // quest_bench_probes.inl: [hpvr.bench.pickup] each frame, `dump`
+#if defined(HPVR_PCVR)  // quest_bench_probes.inl: [hpvr.bench.pickup] each frame, `dump`
     void BenchProbeTick(float seconds);
     void BenchDump();
     void BenchFloors(const std::vector<std::array<float,2>>& points);  // quest_progress_bench.inl
@@ -170,6 +179,8 @@ public:
     bool GetCinematicCameraPose(ViewPose* output,bool* first_person=nullptr) const;
     bool FirstPersonCutsceneEye(ViewPose* output) const;
     [[nodiscard]] float CutsceneBlackAlpha() const;
+    [[nodiscard]] std::array<float,4> ScreenFade() const;
+    [[nodiscard]] bool WorldFullyCovered() const;
 #if HPVR_ENABLE_QUIDDITCH_RUNTIME
     // Scene-space dominant-hand aim, free-hand palm and buttons for the match.
     void UpdateQuidditchHands(const std::array<float,3>& aim,const std::array<float,3>& palm,
@@ -251,7 +262,8 @@ private:
     void AdvanceChallengeDeath(float step);
     void StartPickupFlight(std::int32_t actor_reference);
     std::int32_t FindChallengeSpellTarget(const std::array<float,3>& origin,const std::array<float,3>& direction,float* distance,
-        std::array<float,3>* bounds_min=nullptr,std::array<float,3>* bounds_max=nullptr) const;
+        std::array<float,3>* bounds_min=nullptr,std::array<float,3>* bounds_max=nullptr,
+        std::optional<float> world_hit=std::nullopt) const;
     void LaunchChallengeSpell(const std::array<float,3>& origin,const std::array<float,3>& direction,const std::array<float,3>& tip,std::uint64_t serial);
     void AdvanceChallenge(float seconds);
 #ifdef HPVR_DEVELOPER_MAPS
@@ -304,6 +316,7 @@ private:
     void RefreshSubtitlePanel();
     void RecordSubtitleDraw(VkCommandBuffer command_buffer,const Matrix4& view_projection) const;
     struct State;
+    class MeshDraws;
     std::unique_ptr<State> state_;
 };
 

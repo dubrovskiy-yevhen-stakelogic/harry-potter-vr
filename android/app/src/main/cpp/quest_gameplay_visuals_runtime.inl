@@ -66,7 +66,7 @@ inline std::optional<float> GameplayFloorBelow(const CreatureFrame& frame,const 
     const spawn_visuals::Vec3& unreal){
     const auto scene=frame.ToScene({unreal[0],unreal[1],unreal[2]});
     float best=-std::numeric_limits<float>::infinity();
-    for(const auto& t:triangles){
+    for(const auto& t:collision::NearPoint(triangles,scene[0],scene[2])){
         if(std::abs(t.normal[1])<kWalkableNormalY)continue;
         float height=0;
         if(CollisionTriangleHeightAtXZ(t,scene[0],scene[2],&height)&&height<=scene[1]+1e-3F)best=std::max(best,height);

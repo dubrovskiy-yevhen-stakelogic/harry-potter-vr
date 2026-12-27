@@ -1,5 +1,6 @@
 #ifndef HPVR_QUEST_CPU_ONLY
 #include "quest_scene.h"
+#include "quest_draw_count.h"
 #include "quest_audio.h"
 #include "quest_reflections.h"
 #include "quest_planar_mirror.h"
@@ -8,6 +9,14 @@
 #include <android/log.h>
 
 #include "hogwarts_frag.spv.h"
+#include "wood_trace_vert.spv.h"
+#include "wood_trace_frag.spv.h"
+#include "panel_vert.spv.h"
+#include "panel_frag.spv.h"
+#include "world_surface_vert.spv.h"
+#include "world_plain_frag.spv.h"
+#include "world_masked_frag.spv.h"
+#include "world_plain_fog_frag.spv.h"
 #include "hogwarts_vert.spv.h"
 #include "mirror_vert.spv.h"
 #include "mirror_frag.spv.h"
@@ -67,7 +76,12 @@
 #include "hpvr/quest_random_frogs.h"
 #include "hpvr/quest_spawn_visuals.h"  // DragonBush bean arcs
 #include "hpvr/quest_inc_b.h"  // SpawnThingyBeanVelocity
+#include "quest_perf_switch.h"
+#include "hpvr/quest_collision_grid.h"
 #include "hpvr/quest_perf_budget.h"  // preview-row draw culling
+#include "hpvr/quest_mesh_cache.h"
+#include "hpvr/quest_view_window.h"  // mirror and sky window culling
+#include "hpvr/quest_static_world.h"  // static world cache
 #include "hpvr/quest_creature_director.h"  // creature_sys vocabulary of the snare room
 #include "hpvr/quest_snare_room.h"
 #include "hpvr/quest_effects_clock.h"
@@ -174,6 +188,7 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>  // vault landing cost in the log
+#include <unordered_map>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -1598,7 +1613,7 @@ bool FindCollisionGroundHeight(
         current_foot + step_up;
     const float radius=kPlayerCapsuleRadiusMeters;
     float best = -std::numeric_limits<float>::infinity();
-    for (const auto& triangle : triangles) {
+    for (const auto& triangle : collision::Near(triangles, x - radius, x + radius, z - radius, z + radius)) {
         if (std::abs(triangle.normal[1]) < kWalkableNormalY ||
             x < triangle.minimum[0] - radius ||
             x > triangle.maximum[0] + radius ||
@@ -1638,7 +1653,9 @@ bool FindPropGroundBelowWithin(
         const float x = origin[0] + offset[0];
         const float z = origin[2] + offset[1];
         float best = -std::numeric_limits<float>::infinity();
-        for (const auto& triangle : triangles) {
+        for (const auto& triangle : collision::Near(triangles,
+                 x - kGroundContactEpsilonMeters, x + kGroundContactEpsilonMeters,
+                 z - kGroundContactEpsilonMeters, z + kGroundContactEpsilonMeters)) {
             if (std::abs(triangle.normal[1]) < kWalkableNormalY ||
                 x < triangle.minimum[0] - kGroundContactEpsilonMeters ||
                 x > triangle.maximum[0] + kGroundContactEpsilonMeters ||
@@ -1737,7 +1754,7 @@ bool OverlapsCollisionWall(
     const float contact_radius =
         kPlayerCapsuleRadiusMeters - kGroundContactEpsilonMeters;
     const float radius_squared = contact_radius * contact_radius;
-    for (const auto& triangle : triangles) {
+    for (const auto& triangle : collision::NearCapsule(triangles, center, kPlayerCapsuleRadiusMeters)) {
         const bool walkable=std::abs(triangle.normal[1]) >= kWalkableNormalY;
         if ((walkable && triangle.maximum[1]<=center[1]) ||
             center[0] + kPlayerCapsuleRadiusMeters < triangle.minimum[0] ||
@@ -2127,7 +2144,7 @@ bool CylinderFootprintSupport(const std::vector<CollisionTriangle>& triangles,co
     for(unsigned i=0;i<12;++i){  // 8 points on the rim, 4 halfway in
         const float angle=i<8?float(i)*kTau/8:float(i-8)*kTau/4+kTau/8,k=i<8?.95F:.5F;
         at[i+1]={p[0]+std::sin(angle)*r*k,p[2]+std::cos(angle)*r*k};}
-    for(const auto& t:triangles){
+    for(const auto& t:collision::NearCapsule(triangles,p,r)){
         if(std::abs(t.normal[1])<kWalkableNormalY||t.maximum[1]<feet-.08F||t.minimum[1]>feet+kStageGroundSearchUpMeters||
            p[0]+r<t.minimum[0]||p[0]-r>t.maximum[0]||p[2]+r<t.minimum[2]||p[2]-r>t.maximum[2])continue;
         for(const auto& q:at){float y;
@@ -2256,7 +2273,7 @@ bool StepJump(const std::vector<CollisionTriangle>& triangles,JumpMotion& jump,c
         if(dy<0){
             const float from=p[1]-kPlayerCapsuleHalfHeightMeters,to=next[1]-kPlayerCapsuleHalfHeightMeters;
             float floor=-std::numeric_limits<float>::infinity();
-            for(const auto& t:triangles){float y;
+            for(const auto& t:collision::NearPoint(triangles,p[0],p[2])){float y;
                 if(std::abs(t.normal[1])>=kWalkableNormalY&&CollisionTriangleHeightAtXZ(t,p[0],p[2],&y)&&
                    y<=from+0.005F&&y>=to-0.005F)floor=std::max(floor,y);}
             if(std::isfinite(floor)){next[1]=floor+kPlayerCapsuleHalfHeightMeters;jump.active=false;jump.velocity=0;++output->grounded_substeps;}
@@ -2323,7 +2340,7 @@ bool FallsFromBlockedRim(const std::vector<CollisionTriangle>& triangles,const s
     if(!(seconds>.001F)||asked<=.0001F||!move.blocked_substeps||std::hypot(move.displacement[0],move.displacement[2])>=asked*.1F)return false;
     const float feet=p[1]-kPlayerCapsuleHalfHeightMeters;float floor;
     std::vector<CollisionTriangle> around;  // all the trial fall can touch
-    for(const auto& t:triangles){
+    for(const auto& t:collision::NearCapsule(triangles,p,3)){
         if(t.maximum[0]<p[0]-3||t.minimum[0]>p[0]+3||t.maximum[2]<p[2]-3||t.minimum[2]>p[2]+3||t.maximum[1]<p[1]-4||t.minimum[1]>p[1]+2)continue;
         if(std::abs(t.normal[1])>=kWalkableNormalY&&CollisionTriangleHeightAtXZ(t,p[0],p[2],&floor)&&std::abs(floor-feet)<=.08F)return false;
         around.push_back(t);
@@ -2407,7 +2424,7 @@ bool BeginClimb(const std::vector<CollisionTriangle>& triangles,
     for(float distance=0.45F;distance<=0.76F;distance+=0.10F){
         auto landing=AddVector(current,ScaleVector(dir,distance));
         std::vector<float> tops;
-        for(const auto& t:triangles){float y;
+        for(const auto& t:collision::NearPoint(triangles,landing[0],landing[2])){float y;
             if(std::abs(t.normal[1])>=kWalkableNormalY &&
                CollisionTriangleHeightAtXZ(t,landing[0],landing[2],&y) &&
                y>foot+minimum_rise && y<=foot+maximum_rise)tops.push_back(y);
@@ -4545,20 +4562,20 @@ float BasicRayDistance(const std::vector<CollisionTriangle>& triangles,
     const auto cross=[](const auto& a,const auto& b)->std::array<float,3>{
         return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};
     };
-    for(std::size_t index=0;index<triangles.size();++index){
-        if(index>=exclude_first&&index-exclude_first<exclude_count)continue;
-        const auto& t=triangles[index];
+    collision::AlongRay(triangles,origin,direction,nearest,[&](std::size_t index,const CollisionTriangle& t){
+        if(index>=exclude_first&&index-exclude_first<exclude_count)return nearest;
         const auto e1=SubtractVector(t.vertices[1],t.vertices[0]);
         const auto e2=SubtractVector(t.vertices[2],t.vertices[0]);
         const auto p=cross(direction,e2);const float det=DotVector(e1,p);
-        if(std::abs(det)<1e-7F)continue;
+        if(std::abs(det)<1e-7F)return nearest;
         const auto s=SubtractVector(origin,t.vertices[0]);
-        const float u=DotVector(s,p)/det;if(u<0||u>1)continue;
+        const float u=DotVector(s,p)/det;if(u<0||u>1)return nearest;
         const auto q=cross(s,e1);const float v=DotVector(direction,q)/det;
-        if(v<0||u+v>1)continue;
+        if(v<0||u+v>1)return nearest;
         const float distance=DotVector(e2,q)/det;
         if(distance>=0.01F)nearest=std::min(nearest,distance);
-    }
+        return nearest;
+    });
     return nearest;
 }
 bool SpellTargetExposed(const std::vector<CollisionTriangle>& triangles,const std::vector<DoorDraw>& doors,
@@ -4630,6 +4647,7 @@ void BenchRememberLevel(const std::vector<GpuVertex>&,const std::vector<BeanDraw
 #include "quest_hogfront2_scene.inl"
 #include "quest_block_volumes.inl"  // BlockAll/BlockPlayer volumes
 #include "quest_mover_encroach.inl"
+#include "quest_mover_collision.inl"  // movers posed once, the grid over the level
 #include "quest_hogfront3.inl"
 #include "quest_fire2_scene.inl"
 #include "quest_lev3_intro_scene.inl"
@@ -4693,48 +4711,9 @@ bool AppendFrontGeometry(QuestFrontEnd& front,std::vector<GpuVertex>& vertices,
     };
     auto emit=[&](){emit_quads(layout.DrawKey(),layout.Quads(false));};
     if(!front.assets.owl_letter.empty()){layout.screen=FrontScreen::Letter;layout.selection=0;emit();}
-    layout.screen=FrontScreen::Vr;
-    const auto same_quad=[](const FrontQuad& a,const FrontQuad& b){
-        return a.x==b.x&&a.y==b.y&&a.w==b.w&&a.h==b.h&&a.u==b.u&&a.v==b.v&&
-            a.uw==b.uw&&a.vh==b.vh&&a.texture==b.texture&&a.tint==b.tint;
-    };
-    // Bake shared panel/row labels once per selection. Settings combinations
-    // contain only their changed text, keeping cache headroom and two UI draws.
-    for(unsigned i=0;i<kVrMenuRowCount;++i){
-        std::vector<std::pair<std::string,std::vector<FrontQuad>>> variants;
-        for(bool relaxed:{false,true})for(bool failed:{false,true})for(bool harry:{false,true})
-        for(auto mode:{CastingMode::Classic,CastingMode::VisibleGesture,CastingMode::Gesture})for(bool voice:{false,true})for(bool hints:{false,true}){
-            layout.vr.casting_mode=mode;layout.vr.voice_cast=voice;layout.vr.first_person_cutscenes=harry;
-            layout.vr.voice_hints=hints;
-            layout.vr.relaxed_lesson=relaxed;layout.vr_save_failed=failed;layout.selection=i;
-            variants.emplace_back(layout.DrawKey(),layout.Quads());
-        }
-        auto common=variants.front().second;
-        std::erase_if(common,[&](const auto& q){return std::ranges::any_of(variants,[&](const auto& variant){
-            return std::ranges::none_of(variant.second,[&](const auto& v){return same_quad(q,v);});});});
-        emit_quads("vr_common_"+std::to_string(i),common);
-        for(auto& [key,quads]:variants){
-            std::erase_if(quads,[&](const auto& q){return std::ranges::any_of(common,[&](const auto& c){return same_quad(q,c);});});
-            emit_quads(key,quads);
-        }
-    }
-    layout.screen=FrontScreen::Debug;layout.selection=0;emit();
-    layout.debug_pinned=true;emit();layout.debug_pinned=false;
-    layout.screen=FrontScreen::Controls;layout.selection=0;
-    for(unsigned page=0;page<kControlsPageCount;++page){layout.controls_page=page;emit();}
-    for(unsigned ch=33;ch<127;++ch)emit_quads("glyph_"+std::to_string(ch),{{0,0,9,12.6F,
-        float(ch%16*16+2)/256,float(ch/16*16+2)/256,5.0F/256,7.0F/256,layout.assets.font,0xffffff}});
-    for(int scale=50;scale<=175;scale+=5)emit_quads("vr_scale_"+std::to_string(scale),layout.VrValueQuads(scale,true));
-    for(int ssr=0;ssr<=100;ssr+=5)emit_quads("vr_ssr_"+std::to_string(ssr),layout.VrValueQuads(ssr,false));
-    for(int hz:{0,72,80,90,120})emit_quads("vr_hz_"+std::to_string(hz),layout.VrRefreshQuads(hz));
-    for(bool smooth:{false,true})emit_quads("vr_turning_"+std::to_string(int(smooth)),layout.VrTurningQuads(smooth));
-    for(bool boost:{false,true})emit_quads("vr_gpu_boost_"+std::to_string(int(boost)),layout.VrGpuBoostQuads(boost));
-    for(int setting=0;setting<subtitles::kSettingCount;++setting)emit_quads("vr_subtitles_"+std::to_string(setting),layout.VrSubtitleQuads(setting));
-    for(int speed:{30,60,90,120,150,180})emit_quads("vr_turn_speed_"+std::to_string(speed),layout.VrTurnSpeedQuads(speed));
-    for(unsigned status=0;status<8;++status){
-        emit_quads("vr_voice_status_"+std::to_string(status),layout.VrVoiceStatusQuads(status));
-        emit_quads("voice_aim_"+std::to_string(status),layout.VoiceAimQuads(status));
-    }
+    // The live texts take their texture layer from it.
+    emit_quads("glyph_65",{{0,0,9,12.6F,float('A'%16*16+2)/256,float('A'/16*16+2)/256,5.0F/256,7.0F/256,layout.assets.font,0xffffff}});
+    for(unsigned status=0;status<8;++status)emit_quads("voice_aim_"+std::to_string(status),layout.VoiceAimQuads(status));
     for(const auto spell:kVoiceSpells)
         emit_quads("voice_say_"+std::string(VoiceKeyword(spell)),layout.VoiceAimQuads(static_cast<unsigned>(VoiceCastStatus::Listening),VoiceSpokenWords(spell)));
     // Chapter pages, the between-level summary and their overlays.
@@ -4916,8 +4895,10 @@ void AdvanceChildren(ChildSystem& children, std::vector<DoorDraw>& doors,
 
 #include "quest_passing_students.inl"
 #include "quest_broom_environment.inl"
+#include "quest_sky_window.inl"
 #include "quest_prepared_geometry.inl"
 #include "quest_mirror_surfaces.inl"
+#include "quest_mirror_cull.inl"
 #include "quest_prepared_codec.inl"
 #include "quest_gnome_restore.inl"
 #include "quest_gnome_movement.inl"
@@ -4932,6 +4913,7 @@ void AdvanceChildren(ChildSystem& children, std::vector<DoorDraw>& doors,
 #include "quest_knight_heads.inl"  // Knight idle on the campaign rows
 #include "quest_pawn_fx_scene.inl"  // pawn trails and halos
 #include "quest_lock_particles.inl"
+#include "quest_mesh_sources.inl"  // indexed meshes for all baked frames
 
 #ifndef HPVR_QUEST_CPU_ONLY
 bool BuildRibbonModel(const std::array<float, 3>& start,
@@ -5216,6 +5198,10 @@ VkShaderModule CreateShaderModule(const VkDevice device,
 }
 
 #include "quest_surface_pass.inl"  // translucent / modulated BSP
+#include "quest_mesh_cache_gpu.inl"  // indexed meshes
+#include "quest_wood_pass.inl"
+#include "quest_vr_panel.inl"
+#include "quest_static_world_gpu.inl"  // static world cache
 #include "quest_dynamic_light.inl"  // light map tiles that change at run time
 #include "quest_particle_render.inl"  // ParticleFX atlas, pipelines, draw
 
@@ -5466,7 +5452,11 @@ struct QuestScene::State {
     VkBuffer sky_backdrop_buffer=VK_NULL_HANDLE;
     VkDeviceMemory sky_backdrop_memory=VK_NULL_HANDLE;
     std::uint32_t sky_prepass_vertices=0,backdrop_prepass_vertices=0;
+    SkyWindows sky_windows;
     SurfacePassGpu surface_pass;
+    WoodPassGpu wood;
+    VrPanelGpu vr_panel;
+    bool recenter_wanted=false;  // RECENTER VIEW in the VR menu
     DynamicLightTiles dynamic_light;
     VkBuffer broom_particle_buffer=VK_NULL_HANDLE;
     VkDeviceMemory broom_particle_memory=VK_NULL_HANDLE;
@@ -5480,6 +5470,7 @@ struct QuestScene::State {
     PlanarMirrorTarget mirror_target;
     std::vector<MirrorSurface> mirrors;
     std::vector<bool> captured_mirrors;
+    MirrorCulling mirror_culling;std::vector<perf::DrawRange> mirror_ranges;
     VkPipeline mirror_capture_blend=VK_NULL_HANDLE;  // translucent faces seen in the mirror
     VkPipeline mirror_capture_pipeline=VK_NULL_HANDLE,mirror_composite_pipeline=VK_NULL_HANDLE,mirror_veil_pipeline=VK_NULL_HANDLE;
     VkPipelineLayout mirror_layout=VK_NULL_HANDLE;
@@ -5491,7 +5482,6 @@ struct QuestScene::State {
     std::map<std::string,FrontDrawRange> front_draws;
     std::uint32_t front_vertex_count=0;
     Matrix4 front_transform{};
-    PerformanceSnapshot performance;
     Matrix4 hud_transform{};
     Matrix4 effect_view_transform{};
     float bean_hud_time=0;
@@ -5609,22 +5599,31 @@ struct QuestScene::State {
     bool voice_cast_this_hold=false;
     VoiceRepeatCooldown voice_repeat;
     std::vector<CollisionTriangle> collision_triangles;
+    collision::CollisionGrid<CollisionTriangle> collision_grid;  // over collision_triangles, see UseCollisionGrid
+    MoverCollision mover_collision;
     std::vector<ScriptTrigger> script_triggers;
     std::vector<FlameEmitter> flames;
     std::vector<GlowEmitter> glows;
     std::vector<AmbientParticleEmitter> ambient_emitters;
     std::vector<AmbientParticleEmitter> lock_emitters;
-    // preview-row draw culling (UsesPreviewDrawCulling): world runs and
-    // per-draw bounding spheres in vertex space, built at load, never cooked.
+    // Draw culling: per-draw bounding spheres in vertex space on every map, world runs of the old
+    // path on the preview rows (UsesPreviewDrawCulling). Built at load, never cooked.
     struct PreviewCulling {
         bool enabled=false;
+        bool preview_row=false;  // the old path culls its world runs, skips sub-pixel clusters and batches torches
         std::vector<perf::WorldChunk> world;     // index-buffer ranges of world_indices
         std::vector<std::uint32_t> world_indices; // world triangles by 8 m cell (mirrors left out)
         VkBuffer index_buffer=VK_NULL_HANDLE;VkDeviceMemory index_memory=VK_NULL_HANDLE;
         std::vector<perf::Sphere> characters,doors,props,beans;
+        std::unordered_map<std::uint32_t,perf::Sphere> clips;  // by first vertex: actors swap their clips (quest_mesh_variants_runtime.inl)
         std::vector<perf::Vec3> flame_positions;std::vector<float> flame_scales;
     } culling;
+    StaticWorldGpu static_world;
+    void DrawWorldClass(VkCommandBuffer command,const perf::Frustum& frustum,static_world::Class surface)const;
+    void DrawStaticWorld(VkCommandBuffer command,const perf::Frustum& frustum,bool separate_wood)const;
+    void DrawWorldWood(VkCommandBuffer command,const perf::Frustum& frustum)const;
     world_fx::World world_fx;  // ParticleFX/TriggerLight/ViewFlash/zone pan
+    mutable std::vector<ParticleGpuVertex> particle_repeat;  // where the second eye builds the particles the first eye uploaded
     mutable ParticleFxGpu particle_fx_gpu;  // written by the const RecordSpellDraw
     std::uint32_t lock_texture_layer=0;
     std::uint32_t feather_texture_layer=0;
@@ -5644,9 +5643,6 @@ struct QuestScene::State {
     std::uint32_t queue_family = 0;
     VkBuffer vertex_buffer = VK_NULL_HANDLE;
     VkDeviceMemory vertex_memory = VK_NULL_HANDLE;
-    VkBuffer perf_buffer=VK_NULL_HANDLE;
-    VkDeviceMemory perf_memory=VK_NULL_HANDLE;
-    void* perf_mapped=nullptr;
     VkBuffer spell_particle_buffer=VK_NULL_HANDLE;
     VkDeviceMemory spell_particle_memory=VK_NULL_HANDLE;
     void* spell_particle_mapped=nullptr;
@@ -5654,7 +5650,6 @@ struct QuestScene::State {
     VkDeviceMemory candle_particle_memory=VK_NULL_HANDLE;
     void* candle_particle_mapped=nullptr;
     std::uint32_t candle_particle_capacity=0;
-    unsigned perf_count=0;
     VkBuffer notice_buffer=VK_NULL_HANDLE;
     VkDeviceMemory notice_memory=VK_NULL_HANDLE;
     void* notice_mapped=nullptr;
@@ -5705,6 +5700,9 @@ struct QuestScene::State {
     VkDeviceMemory glow_vertex_memory = VK_NULL_HANDLE;
     VkBuffer particle_vertex_buffer = VK_NULL_HANDLE;
     VkDeviceMemory particle_vertex_memory = VK_NULL_HANDLE;
+    MeshCacheGpu meshes;
+    void BuildMeshes();
+    bool UploadMeshes();
     // Vertices appended after the character/bean/mirror ranges (front HUD bake, map 4 apple and
     // cracker, chase meshes). Shared by IsLoaded and the desk bench CPU_LAYOUT_REJECTED diagnosis so
     // the two layout checks cannot drift apart again.
@@ -5730,7 +5728,8 @@ bool QuestScene::LoadFromOwnedData(const std::filesystem::path& data_root,const 
 #else
     const auto private_save=save_root.lexically_normal().generic_string();
     if(private_save!="/data/user/0/io.github.hpvr.quest/files/SaveGames" &&
-       private_save!="/data/data/io.github.hpvr.quest/files/SaveGames")return false;
+       private_save!="/data/data/io.github.hpvr.quest/files/SaveGames"
+       )return false;
 #endif
     State& state = *state_;
     const auto* descriptor=FindQuestMap(map_id);
@@ -6394,6 +6393,7 @@ bool QuestScene::LoadFromOwnedData(const std::filesystem::path& data_root,const 
             if(HasFluffyBoss(map_id)){ // Fluffy boss, flute and BlockPlayer fence
                 // Retail reshuffles the (Listen, Sleep) pairs on every load, not on a restore.
                 static std::uint32_t fluffy_loads=static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&state)>>4U);
+                if(const int seed=HPVR_PERF_SWITCH("seed",0))fluffy_loads=static_cast<std::uint32_t>(seed);  // picture tests: the same fight every run
                 fluffy_loads=fluffy_loads*1664525U+1013904223U;const auto seed=fluffy_loads|1U;
                 if(!ConfigureFluffyScene(quest_census,player_start,player_start_yaw,state.character_draws,seed,state.fluffy))return reject("FLUFFY ENCOUNTER");
                 LoadFluffyHeads(state.fluffy_poser,data_root,state.character_draws,state.vertices.empty()?loaded_vertices:state.vertices,
@@ -6654,26 +6654,55 @@ bool QuestScene::LoadFromOwnedData(const std::filesystem::path& data_root,const 
             HPVR_LOGE("[hpvr.quest.scene.data] %s",detail.c_str());
             return reject(detail.c_str());
         }
+        // Maps whose movers never rebuild the collision (map 0) are indexed here. With the switch off too: indexed later,
+        // a parked prop (SyncPropCollision) would stay in the wrong cell after it is put back.
+        if(!state.collision_grid.TailKnown(state.collision_triangles.size()))IndexSceneCollision(state,false);
         // Culling bounds over every baked frame (vertex space), built
         // last so later loaders (charms props, Lumos flags, creature draws) are included.
-        state.culling={};
-        if(perf::RendererCullsRow(map_id)){
-            auto& c=state.culling;c.enabled=true;
+        state.culling={};state.mirror_culling={};
+        state.static_world.world={};
+        const bool static_path=HPVR_PERF_SWITCH("static",1)!=0;
+        const bool old_culling=perf::RendererCullsRow(map_id,HPVR_PERF_SWITCH("questdraw",perf::kQuestDrawReductions)!=0)||HPVR_PERF_SWITCH("cullall",0);
+        std::vector<std::pair<unsigned,unsigned>> mirror_ranges;
+        for(const auto& mirror:state.mirrors)mirror_ranges.insert(mirror_ranges.end(),mirror.ranges.begin(),mirror.ranges.end());
+        if(static_path||kPerfSwitchesLive){
+            const auto begin=std::chrono::steady_clock::now();
+            static_world::Options options;options.cell_order=old_culling;
+            const auto patched=StaticWorldVertices(state.vertices,state.map_vertex_count);
+            auto& w=state.static_world.world;
+            w=static_world::Build(std::span<const GpuVertex>(patched),std::span<const std::pair<unsigned,unsigned>>(mirror_ranges),options);
+            HPVR_LOGI("[hpvr.quest.world.static] status=BUILT map=%u triangles=%zu vertices=%zu of %u indices=%zu clusters=%zu/%zu/%zu/%zu "
+                "ordered=%u ordered_wood=%zu sky=%u two_sided=%zu ms=%lld",map_id,w.source_triangles,w.vertices.size(),state.map_vertex_count,w.indices.size(),
+                w.clusters[static_world::kPlain].size(),w.clusters[static_world::kMasked].size(),w.clusters[static_world::kSpecial].size(),
+                w.clusters[static_world::kWood].size(),w.ordered.count/3,w.ordered_wood,w.sky.count/3,w.two_sided,
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-begin).count()));
+        }
+        if(old_culling||static_path||kPerfSwitchesLive||!state.mirrors.empty()){  // the captures of a mirror map need the spheres
+            auto& c=state.culling;c.enabled=true;c.preview_row=old_culling;
             const auto add_span=[&](perf::Bounds& b,std::uint64_t first,std::uint64_t count){
                 if(!count||first+count>state.vertices.size())return;
                 for(auto i=first;i<first+count;++i)b.Add({state.vertices[i].position[0],state.vertices[i].position[1],state.vertices[i].position[2]});};
-            {
+            if(old_culling&&(!static_path||kPerfSwitchesLive)){
                 // Eye-relative sky (RestoreBroomSky, hogwarts.vert in_position+eye) goes into
                 // never-culled clusters: its cooked position is sky-local, not where it shows.
                 static_assert(perf::kEyeRelativeSkyFlag==kBroomSkyFlag,"perf sky flag must match the cook and hogwarts.vert");
-                std::vector<std::pair<unsigned,unsigned>> skip;
-                for(const auto& mirror:state.mirrors)skip.insert(skip.end(),mirror.ranges.begin(),mirror.ranges.end());
-                auto clusters=perf::BuildWorldClusters(std::span<const GpuVertex>(state.vertices),state.map_vertex_count,skip);
+                auto clusters=perf::BuildWorldClusters(std::span<const GpuVertex>(state.vertices),state.map_vertex_count,mirror_ranges);
                 c.world=std::move(clusters.chunks);c.world_indices=std::move(clusters.indices);
+                // Self-test of the picture comparison: one missing cluster must be noticed (picdiff.py --break).
+                // Its triangles collapse to a point; without its chunk alone a merged draw could still cover them.
+                if(const int drop=HPVR_PERF_SWITCH("dropcluster",-1);drop>=0&&std::size_t(drop)<c.world.size()){
+                    const auto& gone=c.world[std::size_t(drop)];
+                    for(std::uint32_t i=1;i<gone.count;++i)c.world_indices[gone.first+i]=c.world_indices[gone.first];
+                    HPVR_LOGI("[hpvr.bench.dropcluster] status=DROPPED index=%d of=%zu vertices=%u",drop,c.world.size(),gone.count);
+                }
             }
             for(const auto& d:state.character_draws){
                 perf::Bounds b;
-                for(const auto& [name,clip]:d.clips)add_span(b,clip.first_vertex,std::uint64_t(clip.frame_count)*d.vertex_count);
+                for(const auto& [name,clip]:d.clips){
+                    perf::Bounds own;add_span(own,clip.first_vertex,std::uint64_t(clip.frame_count)*d.vertex_count);b.Merge(own);
+                    // Clips that share their first frame share the larger sphere.
+                    if(auto& sphere=c.clips[clip.first_vertex];perf::SphereOf(own).radius>sphere.radius)sphere=perf::SphereOf(own);
+                }
                 c.characters.push_back(perf::SphereOf(b));
             }
             for(const auto& d:state.doors){perf::Bounds b;add_span(b,d.first_vertex,d.vertex_count);c.doors.push_back(perf::SphereOf(b));}
@@ -6688,8 +6717,9 @@ bool QuestScene::LoadFromOwnedData(const std::filesystem::path& data_root,const 
             }
             for(const auto& f:state.flames){c.flame_positions.push_back(f.position);c.flame_scales.push_back(f.scale);}
             for(const auto& bean:state.beans){perf::Bounds b;add_span(b,bean.first,std::uint64_t(bean.count)*bean.frames);c.beans.push_back(perf::SphereOf(b));}
-            HPVR_LOGI("[hpvr.quest.perf] culling=ON world_chunks=%zu sky_chunks=%zu characters=%zu movers=%zu props=%zu pickups=%zu",
-                c.world.size(),static_cast<std::size_t>(std::ranges::count_if(c.world,[](const auto& chunk){return chunk.always;})),
+            state.mirror_culling=BuildMirrorCulling(state.mirrors,state.vertices,state.map_vertex_count);
+            HPVR_LOGI("[hpvr.quest.perf] culling=%s world_chunks=%zu sky_chunks=%zu characters=%zu movers=%zu props=%zu pickups=%zu",
+                old_culling?"ON":"SPHERES",c.world.size(),static_cast<std::size_t>(std::ranges::count_if(c.world,[](const auto& chunk){return chunk.always;})),
                 c.characters.size(),c.doors.size(),c.props.size(),c.beans.size());
         }
         if(!IsLoaded()){
@@ -6721,6 +6751,7 @@ bool QuestScene::LoadFromOwnedData(const std::filesystem::path& data_root,const 
             }
             return false;
         }
+        state.BuildMeshes();
         load_trace.Ready();
         HPVR_LOGI("[hpvr.quest.scene.cache] map=%u reads=%zu hits=%zu released_bytes=%zu",map_id,
             read_stats.reads,read_stats.hits,read_stats.retained_bytes);
@@ -6740,7 +6771,8 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
                            const VkDevice device,
                            const VkQueue queue,
                            const std::uint32_t queue_family,
-                           const VkRenderPass render_pass,unsigned width,unsigned height,VkFormat color_format,VkFormat depth_format,unsigned frame_count) {
+                           const VkRenderPass render_pass,unsigned width,unsigned height,unsigned mirror_width,unsigned mirror_height,
+                           VkFormat color_format,VkFormat depth_format,unsigned frame_count) {
     State& state = *state_;
     if (!IsLoaded()) {
         HPVR_LOGE("[hpvr.quest.scene.gpu] status=UNLOADED_SCENE_REJECTED");
@@ -6755,7 +6787,7 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
     state.queue_family = queue_family;
     const auto gpu_stage=[&](const char* name){SceneLoadTrace::Append(state.frontend.saves,state.map_id,name);};
     if(!state.reflections.Create(physical_device,device,queue,queue_family,width,height,color_format,depth_format)){DestroyGpu();return false;}
-    if(!state.mirror_target.Create(physical_device,device,!state.mirrors.empty()?width:1,!state.mirrors.empty()?height:1,color_format,depth_format,static_cast<unsigned>(state.mirrors.size()))){DestroyGpu();return false;}
+    if(!state.mirror_target.Create(physical_device,device,!state.mirrors.empty()?mirror_width:1,!state.mirrors.empty()?mirror_height:1,color_format,depth_format,static_cast<unsigned>(state.mirrors.size()))){DestroyGpu();return false;}
     gpu_stage("GPU_REFLECTION_RESOURCES_READY");
 
     VkPhysicalDeviceProperties device_properties{};
@@ -6805,9 +6837,9 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
     }
 
     const VkDeviceSize vertex_bytes =
-        state.vertices.size() * sizeof(GpuVertex);
+        VkDeviceSize(state.meshes.compact ? state.meshes.kept_vertices : state.vertices.size()) * sizeof(GpuVertex);
     if (!CreateBuffer(physical_device, device, vertex_bytes,
-                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                       &state.vertex_buffer, &state.vertex_memory)) {
@@ -6821,18 +6853,23 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
         DestroyGpu();
         return false;
     }
-    std::memcpy(mapped_vertices, state.vertices.data(),
-                static_cast<std::size_t>(vertex_bytes));
+    if (!state.meshes.compact)
+        std::memcpy(mapped_vertices, state.vertices.data(),
+                    static_cast<std::size_t>(vertex_bytes));
     // Blended faces leave the opaque draws; blended sky sheets need the prepass-only sky.
     if (!CreateSurfacePass(physical_device, device, state.vertices, state.map_vertex_count, state.doors, &state.surface_pass) ||
         !CreateDynamicLightTiles(physical_device, device, &state.dynamic_light)) {
         DestroyGpu();
         return false;
     }
-    PatchSurfaceVertices(state.vertices, state.map_vertex_count, state.doors, state.surface_pass.pass.sky.count != 0U,
-                         static_cast<GpuVertex*>(mapped_vertices));
+    if (state.meshes.compact)
+        CopyKeptVertices(state.vertices, state.map_vertex_count, state.meshes, state.surface_pass.pass.sky.count != 0U, static_cast<GpuVertex*>(mapped_vertices));
+    else
+        PatchSurfaceVertices(state.vertices, state.map_vertex_count, state.doors, state.surface_pass.pass.sky.count != 0U,
+                             static_cast<GpuVertex*>(mapped_vertices));
     vkUnmapMemory(device, state.vertex_memory);
     gpu_stage("GPU_SCENE_VERTICES_READY");
+    if(!CreateStaticWorldBuffers(physical_device,device,queue,queue_family,&state.static_world)){DestroyGpu();return false;}
     if(!state.culling.world_indices.empty()){  // clustered world index buffer
         const VkDeviceSize bytes=state.culling.world_indices.size()*sizeof(std::uint32_t);
         void* mapped=nullptr;
@@ -6848,7 +6885,7 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
     if(state.map_id==2||IsRemChaseMap(state.map_id)||IsFlyKeysMap(state.map_id)||!state.broom_avatar.vertices.empty()/*Quidditch*/){  // mounted avatar
         const auto bytes=state.broom_avatar.vertices.size()*sizeof(GpuVertex);
         void* mapped=nullptr;
-        if(!bytes||!CreateBuffer(physical_device,device,bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        if(!bytes||!CreateBuffer(physical_device,device,bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             &state.broom_avatar_buffer,&state.broom_avatar_memory)||
             !CheckVk(vkMapMemory(device,state.broom_avatar_memory,0,bytes,0,&mapped),"vkMapMemory(broom avatar)")){
@@ -6862,7 +6899,7 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
         // behind them. The sky room is painted first without depth, then the windows write depth only.
         const auto bytes=prepass.vertices.size()*sizeof(GpuVertex);
         void* mapped=nullptr;
-        if(!CreateBuffer(physical_device,device,bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        if(!CreateBuffer(physical_device,device,bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             &state.sky_backdrop_buffer,&state.sky_backdrop_memory)||
             !CheckVk(vkMapMemory(device,state.sky_backdrop_memory,0,bytes,0,&mapped),"vkMapMemory(sky backdrop)")){
@@ -6871,10 +6908,12 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
         std::memcpy(mapped,prepass.vertices.data(),bytes);
         PatchSurfaceVertices(prepass.vertices,prepass.sky_vertices,{},false,static_cast<GpuVertex*>(mapped));
         vkUnmapMemory(device,state.sky_backdrop_memory);
+        state.sky_windows=SkyWindowsOf(prepass);
         state.sky_prepass_vertices=prepass.sky_vertices;state.backdrop_prepass_vertices=prepass.backdrop_vertices;
         HPVR_LOGI("[hpvr.quest.sky.backdrop] status=READY sky_vertices=%u backdrop_vertices=%u",
             prepass.sky_vertices,prepass.backdrop_vertices);
     }
+    if(!state.UploadMeshes()){DestroyGpu();return false;}
 
     const VkDeviceSize wand_vertex_bytes =
         state.wand_vertices.size() * sizeof(WandGpuVertex);
@@ -7203,7 +7242,8 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
     abyss_uniform.binding = 5;
     abyss_uniform.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     auto mirror_texture=texture_binding;mirror_texture.binding=6;
-    const std::array descriptor_bindings{texture_binding, lightmap_binding,reflection_color,reflection_depth,reflection_uniform,abyss_uniform,mirror_texture};
+    auto wood_texture=texture_binding;wood_texture.binding=7;
+    const std::array descriptor_bindings{texture_binding, lightmap_binding,reflection_color,reflection_depth,reflection_uniform,abyss_uniform,mirror_texture,wood_texture};
     VkDescriptorSetLayoutCreateInfo set_layout_info{};
     set_layout_info.sType =
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -7219,7 +7259,7 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
     }
     VkDescriptorPoolSize pool_size{};
     pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    pool_size.descriptorCount = 5;
+    pool_size.descriptorCount = 6;
     const std::array<VkDescriptorPoolSize,3> pool_sizes{{pool_size,{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,1}}};
     VkDescriptorPoolCreateInfo descriptor_pool_info{};
     descriptor_pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -7409,10 +7449,13 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
         vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline_info,
                                   nullptr, &state.pipeline),
         "vkCreateGraphicsPipelines(scene)");
+    const bool wood_ok=pipeline_ok&&CreateWoodPass(physical_device,device,state.descriptor_set_layout,state.descriptor_set,state.vertices,
+        state.map_vertex_count,color_format,depth_format,pipeline_info,&state.wood);
     // Authored one-sided brushes must not show their embedded back faces
     // against the arch. Real PF_TwoSided movers keep the normal no-cull path.
     rasterization.cullMode=VK_CULL_MODE_BACK_BIT;
-    const bool mover_ok=CheckVk(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pipeline_info,nullptr,&state.mover_pipeline),"vkCreateGraphicsPipelines(mover_sidedness)");
+    const bool mover_ok=CheckVk(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pipeline_info,nullptr,&state.mover_pipeline),"vkCreateGraphicsPipelines(mover_sidedness)")&&
+        CreateStaticWorldPipelines(device,pipeline_info,state.map_id==1,&state.static_world);
     rasterization.cullMode=VK_CULL_MODE_NONE;
     bool mirror_ok=true;
     if(HasCastleRewards(state.map_id)){
@@ -7429,6 +7472,7 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
             stages[0].module=mv;stages[1].module=mc;mirror_info.pStages=stages.data();mirror_info.layout=state.mirror_layout;
             mirror_info.renderPass=state.mirror_target.Pass();
             mirror_ok=vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&mirror_info,nullptr,&state.mirror_capture_pipeline)==VK_SUCCESS;
+            mirror_ok=CreateMeshMirrorPipeline(device,mirror_info,&state.meshes)&&mirror_ok;
             {   // The reflection flips the winding, so the faces turned to the glass are the back ones.
                 auto blend_depth=depth;blend_depth.depthWriteEnable=VK_FALSE;mirror_info.pDepthStencilState=&blend_depth;
                 auto blend_raster=rasterization;blend_raster.cullMode=VK_CULL_MODE_FRONT_BIT;mirror_info.pRasterizationState=&blend_raster;
@@ -7462,7 +7506,8 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
     }
     depth.depthTestEnable=VK_FALSE;depth.depthWriteEnable=VK_FALSE;
     const bool frontend_ok=CheckVk(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pipeline_info,
-        nullptr,&state.frontend_pipeline),"vkCreateGraphicsPipelines(frontend_no_depth)");
+        nullptr,&state.frontend_pipeline),"vkCreateGraphicsPipelines(frontend_no_depth)")&&
+        CreateVrPanel(physical_device,device,pipeline_info,&state.vr_panel);
     depth.depthTestEnable=VK_TRUE;depth.depthWriteEnable=VK_FALSE;
     blend_attachment.blendEnable=VK_TRUE;
     blend_attachment.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
@@ -7483,10 +7528,12 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
         nullptr,&state.ghost_prepass_pipeline),"vkCreateGraphicsPipelines(ghost_depth_prepass)")&&ghost_ok;
     blend_attachment.colorWriteMask=color_mask;
     ghost_ok=CreateSurfacePipelines(device,pipeline_info,depth,blend_attachment,rasterization,&state.surface_pass)&&ghost_ok;
+    ghost_ok=CreateMeshPipelines(device,pipeline_info,{state.pipeline,state.mover_pipeline,state.ghost_pipeline,state.ghost_equal_pipeline,
+        state.ghost_prepass_pipeline},state.map_id==1,!state.dark_lights.empty(),&state.meshes)&&ghost_ok;
     depth.depthWriteEnable=VK_TRUE;blend_attachment.blendEnable=VK_FALSE;
     vkDestroyShaderModule(device, fragment_shader, nullptr);
     vkDestroyShaderModule(device, vertex_shader, nullptr);
-    if (!pipeline_ok || !mover_ok || !frontend_ok || !ghost_ok || !mirror_ok) {
+    if (!pipeline_ok || !mover_ok || !frontend_ok || !ghost_ok || !mirror_ok || !wood_ok) {
         DestroyGpu();
         return false;
     }
@@ -7682,11 +7729,6 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
         return false;
     }
 
-    if(!CreateBuffer(physical_device,device,4096*sizeof(GpuVertex),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,&state.perf_buffer,&state.perf_memory)||
-        vkMapMemory(device,state.perf_memory,0,VK_WHOLE_SIZE,0,&state.perf_mapped)!=VK_SUCCESS){
-        DestroyGpu();return false;
-    }
     if(!CreateBuffer(physical_device,device,kErrorNoticeVertexCapacity*sizeof(GpuVertex),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,&state.notice_buffer,&state.notice_memory)||
         vkMapMemory(device,state.notice_memory,0,VK_WHOLE_SIZE,0,&state.notice_mapped)!=VK_SUCCESS){
@@ -7721,7 +7763,7 @@ bool QuestScene::CreateGpu(const VkPhysicalDevice physical_device,
             std::min(state.lock_emitters.size(),ambient::kMaximumAmbientEmitters))*ambient::kMaximumAmbientParticlesPerEmitter*6)+
         (HasCreatureRuntime(state.map_id)?256U*6U:0U)+  // spike sprites
         (HasFinaleRuntime(state.map_id)?static_cast<std::uint32_t>(kFinaleSpriteBolts)*2U*6U:0U)+  // Voldemort bolts
-        (state.culling.enabled?static_cast<std::uint32_t>(perf::kQuest3Budget.torch_flames)*perf::kTorchVerticesPerFlame:0U);  // batched torches
+        (state.culling.preview_row?static_cast<std::uint32_t>(perf::kQuest3Budget.torch_flames)*perf::kTorchVerticesPerFlame:0U);  // batched torches
     if(!CreateBuffer(physical_device,device,state.candle_particle_capacity*sizeof(ParticleGpuVertex),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,&state.candle_particle_buffer,&state.candle_particle_memory)||
         vkMapMemory(device,state.candle_particle_memory,0,VK_WHOLE_SIZE,0,&state.candle_particle_mapped)!=VK_SUCCESS){
@@ -7777,6 +7819,9 @@ void QuestScene::DestroyGpu() {
         vkDestroyPipeline(state.device, state.pipeline, nullptr);
     }
     if(state.mover_pipeline)vkDestroyPipeline(state.device,state.mover_pipeline,nullptr);
+    DestroyWoodPass(state.device,&state.wood);
+    DestroyMeshCache(state.device,&state.meshes);
+    DestroyVrPanel(state.device,&state.vr_panel);
     if(state.mirror_capture_blend)vkDestroyPipeline(state.device,state.mirror_capture_blend,nullptr);
     state.mirror_capture_blend=VK_NULL_HANDLE;
     if(state.mirror_capture_pipeline)vkDestroyPipeline(state.device,state.mirror_capture_pipeline,nullptr);
@@ -7866,7 +7911,7 @@ void QuestScene::DestroyGpu() {
     if(state.sky_backdrop_buffer)vkDestroyBuffer(state.device,state.sky_backdrop_buffer,nullptr);
     if(state.sky_backdrop_memory)vkFreeMemory(state.device,state.sky_backdrop_memory,nullptr);
     state.sky_backdrop_buffer=VK_NULL_HANDLE;state.sky_backdrop_memory=VK_NULL_HANDLE;
-    state.sky_prepass_vertices=state.backdrop_prepass_vertices=0;
+    state.sky_prepass_vertices=state.backdrop_prepass_vertices=0;state.sky_windows={};
     if(state.broom_particle_buffer)vkDestroyBuffer(state.device,state.broom_particle_buffer,nullptr);
     if(state.broom_particle_memory)vkFreeMemory(state.device,state.broom_particle_memory,nullptr);
     state.broom_particle_mapped=nullptr;state.broom_particle_buffer=VK_NULL_HANDLE;state.broom_particle_memory=VK_NULL_HANDLE;
@@ -7880,10 +7925,6 @@ void QuestScene::DestroyGpu() {
     if(state.candle_particle_memory)vkFreeMemory(state.device,state.candle_particle_memory,nullptr);
     state.candle_particle_mapped=nullptr;state.candle_particle_buffer=VK_NULL_HANDLE;
     state.candle_particle_memory=VK_NULL_HANDLE;state.candle_particle_capacity=0;
-    if(state.perf_mapped)vkUnmapMemory(state.device,state.perf_memory);
-    if(state.perf_buffer)vkDestroyBuffer(state.device,state.perf_buffer,nullptr);
-    if(state.perf_memory)vkFreeMemory(state.device,state.perf_memory,nullptr);
-    state.perf_mapped=nullptr;state.perf_buffer=VK_NULL_HANDLE;state.perf_memory=VK_NULL_HANDLE;state.perf_count=0;
     if(state.notice_mapped)vkUnmapMemory(state.device,state.notice_memory);
     if(state.notice_buffer)vkDestroyBuffer(state.device,state.notice_buffer,nullptr);
     if(state.notice_memory)vkFreeMemory(state.device,state.notice_memory,nullptr);
@@ -7921,6 +7962,7 @@ void QuestScene::DestroyGpu() {
     if(state.culling.index_buffer)vkDestroyBuffer(state.device,state.culling.index_buffer,nullptr);
     if(state.culling.index_memory)vkFreeMemory(state.device,state.culling.index_memory,nullptr);
     state.culling.index_buffer=VK_NULL_HANDLE;state.culling.index_memory=VK_NULL_HANDLE;
+    DestroyStaticWorld(state.device,&state.static_world);
     state.wand_vertex_buffer = VK_NULL_HANDLE;
     state.wand_vertex_memory = VK_NULL_HANDLE;
     state.guide_vertex_buffer = VK_NULL_HANDLE;
@@ -7958,24 +8000,10 @@ void QuestScene::DestroyGpu() {
 
 VrSettings QuestScene::GetVrSettings() const{return state_->frontend.vr;}
 void QuestScene::SetPerformance(const PerformanceSnapshot& performance){
-    auto& s=*state_;if(!s.perf_mapped)return;s.performance=performance;
-    auto* out=static_cast<GpuVertex*>(s.perf_mapped);s.perf_count=0;
-    // One small upload per second, two batched draws per eye (panel + text).
-    // Caller is after the submitted fence, never while GPU is reading this buffer.
-    const auto lines=PerformanceLines(performance);
-    for(unsigned row=0;row<lines.size();++row){
-        float x=40;
-        for(unsigned char ch:lines[row]){
-            if(auto glyph=s.front_draws.find("glyph_"+std::to_string(ch));glyph!=s.front_draws.end()){
-                for(unsigned v=0;v<glyph->second.count&&s.perf_count<4096;++v){
-                    auto point=s.vertices[glyph->second.first+v];point.position[0]+=x*.004375F;
-                    point.position[1]-=float(150+row*26)*.004375F;out[s.perf_count++]=point;
-                }
-            }
-            x+=10.8F;
-        }
-    }
+    state_->frontend.performance=performance; // shown by QuestFrontEnd::VrView
 }
+bool QuestScene::VrMenuOpen() const{return state_->frontend.VrPanel();}
+bool QuestScene::TakeRecenterRequest(){return std::exchange(state_->recenter_wanted,false);}
 void QuestScene::RefreshErrorNotice(){
     RefreshSubtitlePanel(); // same post-frame upload point
     auto& s=*state_;if(!s.notice_mapped)return;
@@ -7985,7 +8013,7 @@ void QuestScene::RefreshErrorNotice(){
     const auto glyph=s.front_draws.find("glyph_65");
     if(text.empty()||glyph==s.front_draws.end()||!glyph->second.count)return;
     // Same quad encoding as baked menu tiles, in 640x480 menu units above the logo.
-    const auto base=s.vertices[glyph->second.first].texture_layer-s.frontend.assets.font;
+    const auto base=s.vertices[glyph->second.first+s.meshes.front_shift].texture_layer-s.frontend.assets.font;
     auto* out=static_cast<GpuVertex*>(s.notice_mapped);
     const auto quad=[&](float x,float y,float w,float h,float u,float v,float uw,float vh,std::uint32_t layer,std::uint32_t tint){
         if(s.notice_count+6>kErrorNoticeVertexCapacity)return;
@@ -8013,16 +8041,46 @@ void QuestScene::ToggleVrMenu(){
     state_->audio.SetWandDrawing(false);state_->basic_cast={};
     HPVR_LOGI("[hpvr.quest.vrmenu] visible=%d renderScale=%d ssr=%d",state_->frontend.screen==FrontScreen::Vr,state_->frontend.vr.render_scale,state_->frontend.vr.ssr);
 }
-void QuestScene::PrepareReflections(const Matrix4& matrix,unsigned width,unsigned height,bool active){
-    if(IsGpuReady())state_->reflections.Prepare(active&&state_->frontend.WorldVisible(),state_->frontend.vr.ssr,matrix,width,height);
+bool QuestScene::ResizeReflections(unsigned width,unsigned height,VkFormat color,VkFormat depth){
+    auto& s=*state_;ReflectionHistory next;
+    if(!IsGpuReady()||!next.Create(s.physical_device,s.device,s.queue,s.queue_family,width,height,color,depth))return false;
+    std::swap(s.reflections,next);next.Destroy();s.reflections.Bind(s.descriptor_set);
+    return true;
+}
+void QuestScene::PrepareReflections(std::span<const Matrix4> eyes,unsigned width,unsigned height,bool active){
+    if(!IsGpuReady())return;
+    auto& s=*state_;auto& wood=s.wood;
+    const int strength=HPVR_PERF_SWITCH("ssr",s.frontend.vr.ssr);
+    active=active&&strength>0&&s.frontend.WorldVisible()&&!WorldFullyCovered()&&wood.vertex_count&&(WoodInView(wood,eyes)||!HPVR_PERF_SWITCH("woodgate",1));
+    bool half=active&&HPVR_PERF_SWITCH("woodhalf",1);
+    if(half&&(wood.screen_width!=width||wood.screen_height!=height)){
+        (void)vkDeviceWaitIdle(s.device);
+        half=CreateWoodTarget(s.device,s.descriptor_set,width,height,&wood);
+        // Something has to be bound; without the target the floors keep their plain colour.
+        if(!half&&!CreateWoodTarget(s.device,s.descriptor_set,8,8,&wood))HPVR_LOGE("[hpvr.quest.wood] status=TARGET_REJECTED");
+    }
+    s.reflections.SetWoodTrace({.5F/float(wood.width),.5F/float(wood.height),float(wood.eye_width+kWoodGutter)/float(wood.width),half?1.0F:0.0F});
+    s.reflections.Prepare(active,strength,eyes.front(),width,height);
+    wood.tracing=half&&s.reflections.Tracing();
+}
+void QuestScene::RecordReflections(VkCommandBuffer command,std::span<const Matrix4> eyes){
+    if(IsGpuReady()&&state_->wood.framebuffer)RecordWoodTrace(command,state_->descriptor_set,state_->abyss_disabled_offset,eyes,&state_->wood);
 }
 bool QuestScene::ReflectionCaptureEnabled()const{return IsGpuReady()&&state_->reflections.Enabled();}
 void QuestScene::CaptureReflections(VkCommandBuffer command,VkImage color,VkImage depth,const Matrix4& matrix,unsigned width,unsigned height){
     if(IsGpuReady())state_->reflections.Capture(command,color,depth,matrix,width,height);
 }
+#include "quest_mesh_cache_draw.inl"
 #include "quest_mirror_runtime.inl"
+#include "quest_static_world_draw.inl"
 void QuestScene::RecordLightmapUpdates(VkCommandBuffer command){
     auto& s=*state_;
+    if(IsGpuReady()){
+        const bool open=s.frontend.VrPanel(),shown=open||(s.frontend.debug_pinned&&!s.frontend.Visible()&&!IsCutscenePlaying());
+        if(shown||!s.vr_panel.filled)RecordVrPanelUpload(command,shown?s.frontend.VrView():vrpanel::View{},
+            open?VrPanelGpu::kPixelsPerFrame:VrPanelGpu::kPixelsWhilePlaying,&s.vr_panel);
+        if(!shown)s.vr_panel.current=false;
+    }
     if(IsGpuReady())RecordDynamicLightTiles(command,s.lightmap_image,s.dynamic_light,s.world_fx,s.last_player,s.effects_clock.Seconds());
 }
 #include "quest_subtitle_runtime.inl"
@@ -8035,6 +8093,7 @@ void QuestScene::RecordDraw(
     if (!IsGpuReady()) {
         return;
     }
+    HPVR_LOG_DRAWS();HPVR_DRAW_GROUP(0);
     VkViewport viewport{};
     viewport.y = static_cast<float>(height);
     viewport.width = static_cast<float>(width);
@@ -8087,13 +8146,17 @@ void QuestScene::RecordDraw(
                 for(unsigned a=0;a<3;++a)p[a]=(inverse[8+a]*z+inverse[12+a])/w;return p;};
             const auto eye=std::array<float,3>{inverse[8]/inverse[11],inverse[9]/inverse[11],inverse[10]/inverse[11]};
             const auto far_point=unproject(0.5F),near_point=unproject(0.1F);
-            const float heading=std::atan2(far_point[0]-near_point[0],-(far_point[2]-near_point[2]))*57.29578F;
-            HPVR_LOGI("[hpvr.quest.pose] eye_m=%.2f,%.2f,%.2f heading_deg=%.1f harry_m=%.2f,%.2f,%.2f body_m=%.2f,%.2f,%.2f",
+            const float forward_x=far_point[0]-near_point[0],forward_z=far_point[2]-near_point[2];
+            const float heading=std::atan2(forward_x,-forward_z)*57.29578F;
+            // Clip w grows along the view axis; the middle of the picture would be off by the lopsided field of view.
+            const float pitch=std::atan2(view_projection[7],std::hypot(view_projection[3],view_projection[11]))*57.29578F;  // up is positive
+            HPVR_LOGI("[hpvr.quest.pose] eye_m=%.2f,%.2f,%.2f heading_deg=%.1f harry_m=%.2f,%.2f,%.2f body_m=%.2f,%.2f,%.2f pitch_deg=%.1f",
                 eye[0],eye[1],eye[2],heading,state.last_player[0],state.last_player[1],state.last_player[2],
-                state.player_capsule[0],state.player_capsule[1],state.player_capsule[2]);  // body_m: capsule centre
+                state.player_capsule[0],state.player_capsule[1],state.player_capsule[2],pitch);  // body_m: capsule centre
         }
     }
 #endif
+    if(WorldFullyCovered())return;
     vkCmdPushConstants(command_buffer, state.pipeline_layout,
                        VK_SHADER_STAGE_VERTEX_BIT, sizeof(float) * 16,
                        sizeof(map_lights), &map_lights);
@@ -8101,16 +8164,34 @@ void QuestScene::RecordDraw(
                        VK_SHADER_STAGE_VERTEX_BIT, 0,
                        sizeof(float) * view_projection.size(),
                        view_projection.data());
-    if(state.sky_backdrop_buffer){
+    const view_window::Pixels whole_eye{0,0,static_cast<int>(width),static_cast<int>(height)};
+    const bool cut_sky=HPVR_PERF_SWITCH("skywin",1)!=0;
+    view_window::PixelSet sky_pixels;
+    if(!cut_sky)sky_pixels.Add(whole_eye);
+    else if(state.sky_backdrop_buffer)sky_pixels=VisibleSkyWindows(state.sky_windows,view_projection,width,height);
+#if defined(HPVR_DEVELOPER_MAPS)
+    if(static unsigned calls=0;state.sky_backdrop_buffer&&(calls++%90U)<2U){
+        long long area=0;for(const auto& p:sky_pixels.view())area+=p.area();
+        HPVR_LOGI("[hpvr.quest.sky.window] eye=%u rectangles=%zu percent=%.1f",frame_slot%2U,sky_pixels.view().size(),100.0*double(area)/double(whole_eye.area()));
+    }
+#endif
+    if(state.sky_backdrop_buffer&&!sky_pixels.view().empty()&&HPVR_PERF_SWITCH("sky",1)){
         // Sky room first (no depth), then the backdrop windows as depth-only occluders:
         // the sky stays visible inside each window and the world behind a window fails the depth test.
         vkCmdBindVertexBuffers(command_buffer,0,1,&state.sky_backdrop_buffer,&offset);
         vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.frontend_pipeline);
-        vkCmdDraw(command_buffer,state.sky_prepass_vertices,1,0,0);
+        const auto draw_sky=[&](std::uint32_t count,std::uint32_t first){
+            for(const auto& p:sky_pixels.view()){
+                const VkRect2D window{{p.x0,p.y0},{static_cast<std::uint32_t>(p.x1-p.x0),static_cast<std::uint32_t>(p.y1-p.y0)}};
+                vkCmdSetScissor(command_buffer,0,1,&window);vkCmdDraw(command_buffer,count,1,first,0);
+            }
+            vkCmdSetScissor(command_buffer,0,1,&scissor);
+        };
+        draw_sky(state.sky_prepass_vertices,0);
         if(state.surface_pass.pass.sky.count){  // translucent sheets inside the sky room
             vkCmdBindVertexBuffers(command_buffer,0,1,&state.surface_pass.buffer,&offset);
             vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.surface_pass.sky);
-            vkCmdDraw(command_buffer,state.surface_pass.pass.sky.count,1,state.surface_pass.pass.sky.first,0);
+            draw_sky(state.surface_pass.pass.sky.count,state.surface_pass.pass.sky.first);
             vkCmdBindVertexBuffers(command_buffer,0,1,&state.sky_backdrop_buffer,&offset);
         }
         vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.ghost_prepass_pipeline);
@@ -8120,15 +8201,37 @@ void QuestScene::RecordDraw(
     }
     // Preview rows draw only the world runs inside this eye's frustum.
     const auto frustum=perf::FrustumFromMatrix(view_projection);
-    const bool culling=state.culling.enabled&&frustum.valid;
+    const bool static_world=state.static_world.vertices&&HPVR_PERF_SWITCH("static",1);
+    // Rows the old path never culled use the spheres only together with the static world.
+    const bool culling=state.culling.enabled&&frustum.valid&&(state.culling.preview_row||(static_world&&HPVR_PERF_SWITCH("spheres",1)));
     const auto culled=[&](const std::vector<perf::Sphere>& spheres,std::size_t index,const Matrix4& model){
         return culling&&index<spheres.size()&&!perf::Visible(frustum,perf::TransformSphere(model,spheres[index]));};
+    const bool separate_wood=state.wood.vertex_count&&HPVR_PERF_SWITCH("woodhalf",1);
+    if(separate_wood)vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.wood.world);
+    const auto culled_clip=[&](const CharacterClip& clip,const Matrix4& model){
+        if(!culling)return false;
+        const auto sphere=state.culling.clips.find(clip.first_vertex);
+        return sphere!=state.culling.clips.end()&&!perf::Visible(frustum,perf::TransformSphere(model,sphere->second));};
+    if(HPVR_PERF_SWITCH("back",0))vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.mover_pipeline);
+    if(static_world){
+        auto& eye=state.static_world.eye;
+        eye.view_projection=view_projection;eye.lights=map_lights;eye.position=state.last_player;
+        eye.minimum_angular_radius=state.culling.preview_row?perf::kMinimumAngularRadius:0.0F;
+        if(Matrix4 inverse{};InvertReflectionMatrix(view_projection,inverse)&&std::abs(inverse[11])>1e-6F)
+            for(unsigned axis=0;axis<3;++axis)eye.position[axis]=inverse[8+axis]/inverse[11];
+        state.DrawStaticWorld(command_buffer,frustum,separate_wood);
+        if(!separate_wood)state.DrawWorldWood(command_buffer,frustum);
+#if defined(HPVR_DEVELOPER_MAPS)
+        LogStaticWorld(state.static_world,frame_slot%2U);
+#endif
+    }else
     if(culling&&state.culling.index_buffer){
         auto eye=state.last_player;
         if(Matrix4 inverse{};InvertReflectionMatrix(view_projection,inverse)&&std::abs(inverse[11])>1e-6F)
             for(unsigned axis=0;axis<3;++axis)eye[axis]=inverse[8+axis]/inverse[11];
         std::vector<perf::DrawRange> ranges;
-        (void)perf::VisibleWorldRanges(state.culling.world,frustum,eye,ranges);
+        const auto stats=perf::VisibleWorldRanges(state.culling.world,frustum,eye,ranges,static_cast<std::size_t>(HPVR_PERF_SWITCH("draws",int(perf::kMaximumWorldDraws))));
+        (void)stats;
         vkCmdBindIndexBuffer(command_buffer,state.culling.index_buffer,0,VK_INDEX_TYPE_UINT32);
         for(const auto& range:ranges)vkCmdDrawIndexed(command_buffer,range.count,1,range.first,0,0);
     }else
@@ -8140,8 +8243,31 @@ void QuestScene::RecordDraw(
         for(const auto& range:skip){if(range.first>first)vkCmdDraw(command_buffer,range.first-first,1,first,0);first=range.first+range.second;}
         if(first<state.map_vertex_count)vkCmdDraw(command_buffer,state.map_vertex_count-first,1,first,0);
     }
+    if(separate_wood){
+        vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.wood.floor[frame_slot%2U]);
+        vkCmdBindVertexBuffers(command_buffer,0,1,&state.wood.vertex_buffer,&offset);
+        DrawWoodInView(command_buffer,state.wood,view_projection);
+        vkCmdBindVertexBuffers(command_buffer,0,1,&state.vertex_buffer,&offset);
+        vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.pipeline);
+    }
+    if(HPVR_PERF_SWITCH("back",0))vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.pipeline);
+    if(cut_sky&&state.sky_backdrop_buffer&&state.surface_pass.pass.sky.count&&HPVR_PERF_SWITCH("sky",1)){
+        // Such a map has no sky in its room draw. Hairline cracks between the walls showed the first sky pass:
+        // fill them where the depth is still clear. No depth write, the reflections read that depth.
+        vkCmdBindVertexBuffers(command_buffer,0,1,&state.sky_backdrop_buffer,&offset);
+        vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.ghost_pipeline);
+        vkCmdDraw(command_buffer,state.sky_prepass_vertices,1,0,0);
+        vkCmdBindVertexBuffers(command_buffer,0,1,&state.surface_pass.buffer,&offset);
+        vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.surface_pass.sky_behind);
+        vkCmdDraw(command_buffer,state.surface_pass.pass.sky.count,1,state.surface_pass.pass.sky.first,0);
+        vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.pipeline);
+        vkCmdBindVertexBuffers(command_buffer,0,1,&state.vertex_buffer,&offset);
+    }
     vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,
         sizeof(float)*16,sizeof(no_dark_lights),&no_dark_lights);
+    HPVR_DRAW_GROUP(1);
+    MeshDraws meshes(command_buffer,state);
+    meshes.Bind(state.pipeline);
     if(state.map_id!=0){
         for(const auto& prop:state.challenge.props){
             if(state.map_id==2&&state.broom.hoop_indices.contains(prop.reference))continue;
@@ -8152,8 +8278,7 @@ void QuestScene::RecordDraw(
             // These owned meshes have single-sided materials and coincident
             // inner/outer faces. Drawing their backs produces depth fighting.
             const bool single_sided=HasCastleRewards(state.map_id)&&(chest::IsChest(prop.name)||prop.name=="hprops.knight");
-            vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,
-                single_sided?state.mover_pipeline:state.pipeline);
+            meshes.Bind(single_sided?state.mover_pipeline:state.pipeline);
             auto range=ChallengePropDrawRange(prop,ChallengeActivated(state.frontend.progress,prop.reference),state.bean_time);
             if(HasFinaleRuntime(state.map_id))range=FinalePropDrawRange(state.finale,prop,range);  // Bottleflash blue dummies
             auto p=ChallengePropOffset(prop,state.bean_time);
@@ -8175,29 +8300,26 @@ void QuestScene::RecordDraw(
             if(HasTrollChase(state.map_id)&&prop.reference==state.troll.club_actor){const auto m=TrollClubModel(state.troll,p);std::copy(m.begin(),m.end(),transform.begin());}  // club spin
             if(culled(state.culling.props,std::size_t(&prop-state.challenge.props.data()),transform))continue;
             const auto mvp=MultiplyMatrices(view_projection,transform);
-            vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
-            if(range.second)vkCmdDraw(command_buffer,range.second,1,range.first,0);
-            if(const auto head=KnightHeadRange(state.knight_heads,prop.reference);head.second)vkCmdDraw(command_buffer,head.second,1,head.first,0);
+            meshes.Draw(mvp,range.second,range.first);
+            if(const auto head=KnightHeadRange(state.knight_heads,prop.reference);head.second)meshes.Draw(mvp,head.second,head.first);
         }
-        vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.pipeline);
+        meshes.Bind(state.pipeline);
         if(HasTrollChase(state.map_id))for(const auto& thrown:TrollThrowableDraws(state.troll,state.challenge.props)){  // BaseToiletObjects
             Matrix4 model{};std::copy(thrown.model.begin(),thrown.model.end(),model.begin());
             const auto mvp=MultiplyMatrices(view_projection,model);
-            vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
-            vkCmdDraw(command_buffer,thrown.count,1,thrown.first,0);
+            meshes.Draw(mvp,thrown.count,thrown.first);
         }
-    }else vkCmdDraw(command_buffer, state.knights.empty()?state.fixture_vertex_count:state.knights.front().first-state.map_vertex_count, 1,
-              state.map_vertex_count, 0);
+    }else meshes.Draw(view_projection,state.knights.empty()?state.fixture_vertex_count:state.knights.front().first-state.map_vertex_count,
+              state.map_vertex_count);
     for(const auto& knight:state.knights){
         const auto frame=static_cast<unsigned>(knight.time*30)%knight.frames;
-        vkCmdDraw(command_buffer,knight.count,1,knight.first+frame*knight.count,0);
+        meshes.Draw(view_projection,knight.count,knight.first+frame*knight.count);
     }
-    VkPipeline bound_mover=VK_NULL_HANDLE;
+    HPVR_DRAW_GROUP(2);
     for (const auto& door : state.doors) {
         if(door.collision_only)continue;
         if(IsMirrorBlocker(door,state.mirrors))continue;
-        const auto selected=door.two_sided?state.pipeline:state.mover_pipeline;
-        if(selected!=bound_mover){vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,selected);bound_mover=selected;}
+        meshes.Bind(door.two_sided?state.pipeline:state.mover_pipeline);
         const auto origin=MoverPoint(door,{0,0,0});
         const auto x=SubtractVector(MoverPoint(door,{1,0,0}),origin);
         const auto y=SubtractVector(MoverPoint(door,{0,1,0}),origin);
@@ -8210,11 +8332,11 @@ void QuestScene::RecordDraw(
         if (dark_lights.position_radius[1][3] <= 0) SetSurfaceClock(dark_lights, state.effects_clock.Seconds());  // fire frames, ripple
         vkCmdPushConstants(command_buffer, state.pipeline_layout,
             VK_SHADER_STAGE_VERTEX_BIT, sizeof(float) * 16, sizeof(dark_lights), &dark_lights);
-        vkCmdPushConstants(command_buffer, state.pipeline_layout,
-            VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(float) * mvp.size(), mvp.data());
-        vkCmdDraw(command_buffer, door.vertex_count, 1, door.first_vertex, 0);
+        meshes.Lights(dark_lights.position_radius[0][3] > 0 || dark_lights.position_radius[1][3] > 0);
+        meshes.Draw(mvp, door.vertex_count, door.first_vertex);
     }
-    vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.pipeline);
+    meshes.Lights(false);
+    meshes.Bind(state.pipeline);
     vkCmdPushConstants(command_buffer, state.pipeline_layout,
         VK_SHADER_STAGE_VERTEX_BIT, sizeof(float) * 16, sizeof(no_dark_lights), &no_dark_lights);
     const auto draw_character=[&](std::size_t index){
@@ -8244,34 +8366,36 @@ void QuestScene::RecordDraw(
             s, 0.0F, c, 0.0F,
             offset[0], offset[1], offset[2], 1.0F};
         if(culled(state.culling.characters,index,translation))return;
+        const bool own_idle=!draw.authored_idle.empty()&&draw.active_clip=="breathe"&&(draw.idles_in_scenes||!state.intro_cutscene.playing||
+            std::ranges::none_of(state.intro_cutscene.tracks,[&](const auto& t){return !t.camera&&t.actor_reference==draw.actor_reference;}));
+        const auto& clip = draw.clips.at(own_idle?draw.authored_idle:draw.active_clip);
+        const bool posed=state.fluffy_poser.active&&state.fluffy_poser.mapped&&draw.actor_reference==state.fluffy_poser.actor;
+        if(!posed&&culled_clip(clip,translation))return;  // the sphere above holds every clip
         const Matrix4 character_mvp =
             MultiplyMatrices(view_projection, translation);
-        vkCmdPushConstants(command_buffer, state.pipeline_layout,
-                           VK_SHADER_STAGE_VERTEX_BIT, 0,
-                           sizeof(float) * character_mvp.size(),
-                           character_mvp.data());
-        if(const auto& poser=state.fluffy_poser;poser.active&&poser.mapped&&draw.actor_reference==poser.actor){  // head channels
+        if(posed){  // head channels
+            const auto& poser=state.fluffy_poser;
             const VkDeviceSize at=VkDeviceSize(poser.slot)*poser.frame.size()*sizeof(GpuVertex),scene_offset=0;
+            meshes.Scene();
+            vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*character_mvp.size(),character_mvp.data());
             vkCmdBindVertexBuffers(command_buffer,0,1,&poser.buffer,&at);
             vkCmdDraw(command_buffer,draw.vertex_count,1,0,0);
             vkCmdBindVertexBuffers(command_buffer,0,1,&state.vertex_buffer,&scene_offset);
             return;
         }
-        const bool own_idle=!draw.authored_idle.empty()&&draw.active_clip=="breathe"&&(draw.idles_in_scenes||!state.intro_cutscene.playing||
-            std::ranges::none_of(state.intro_cutscene.tracks,[&](const auto& t){return !t.camera&&t.actor_reference==draw.actor_reference;}));
-        const auto& clip = draw.clips.at(own_idle?draw.authored_idle:draw.active_clip);
         const auto frame = std::min(clip.frame_count - 1U,
             static_cast<std::uint32_t>((draw.active_clip=="faint"||!draw.animation_loop?std::min(draw.animation_time,clip.duration):std::fmod(own_idle&&draw.authored_idle_time>=0?draw.authored_idle_time:draw.animation_time, clip.duration)) /
                 clip.duration * clip.frame_count));
         const std::uint32_t animated_first_vertex =
             clip.first_vertex + frame * draw.vertex_count;
-        vkCmdDraw(command_buffer, draw.vertex_count, 1,
-                  animated_first_vertex, 0);
+        meshes.Draw(character_mvp, draw.vertex_count, animated_first_vertex);
     };
+    HPVR_DRAW_GROUP(3);
     // InvisibleHarry below full Opacity goes to the translucent pass instead.
     const auto cloaked=[&state](std::size_t i){return state.sneak.loaded&&state.character_draws[i].player&&state.sneak_opacity<.999F;};
     for(std::size_t i=0;i<state.character_draws.size();++i)
         if(state.character_draws[i].opacity>=1&&/* translucent actors draw in the ghost pass */!cloaked(i)&&(state.map_id!=0?(!state.character_draws[i].flying||AsciiFold(state.character_draws[i].class_name)=="harrypotter.hedwig"):state.character_draws[i].actor_reference!=3148))draw_character(i);
+    HPVR_DRAW_GROUP(4);
     for(const auto& bean:state.beans){
         bool collecting=false;  // one rule for the draw and the bench pickup log
         if(!PickupDrawable(bean,state.ending.active,state.challenge.props,state.frontend.progress,state.map_id,state.card_pickup,&collecting))continue;
@@ -8283,17 +8407,15 @@ void QuestScene::RecordDraw(
         const Matrix4 model{c,0,-s,0,0,scale,0,0,s,0,c,0,p[0],p[1],p[2],1};
         if(culled(state.culling.beans,std::size_t(&bean-state.beans.data()),model))continue;
         const auto mvp=MultiplyMatrices(view_projection,model);
-        vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
         const auto frame=std::min(bean.frames-1,static_cast<unsigned>(std::fmod(state.bean_time,bean.duration)/bean.duration*bean.frames));
-        vkCmdDraw(command_buffer,bean.count,1,bean.first+frame*bean.count,0);
+        meshes.Draw(mvp,bean.count,bean.first+frame*bean.count);
     }
     // The beans a Tut1Gnome knocked out of Harry, on the row's own bean meshes.
     for(const auto& loose:state.loose_beans.beans())if(const auto* bean=LooseBeanMesh(state.beans,loose.id)){
         const float angle=loose.age*30000.F/65536.F*kTau,c=std::cos(angle),s=std::sin(angle);
         const Matrix4 model{c,0,-s,0,0,1,0,0,s,0,c,0,loose.position[0],loose.position[1],loose.position[2],1};
         const auto mvp=MultiplyMatrices(view_projection,model);
-        vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
-        vkCmdDraw(command_buffer,bean->count,1,bean->first,0);
+        meshes.Draw(mvp,bean->count,bean->first);
     }
     // Snapes_Office bean barrage: every spawned bean on its launch arc.
     if(state.ending.active)for(const auto& flight:state.ending.barrage.flights()){
@@ -8301,8 +8423,7 @@ void QuestScene::RecordDraw(
         if(mesh==state.ending.bean_mesh.end()||mesh->second>=state.beans.size())continue;
         const auto& bean=state.beans[mesh->second];
         const auto mvp=MultiplyMatrices(view_projection,EndingBeanModel(state.ending,flight));
-        vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
-        vkCmdDraw(command_buffer,bean.count,1,bean.first,0);
+        meshes.Draw(mvp,bean.count,bean.first);
     }
     for(const auto& flight:state.pickup_flights){
         const float phase=std::clamp(flight.elapsed/flight.duration,0.0F,1.0F);
@@ -8315,8 +8436,7 @@ void QuestScene::RecordDraw(
         const float c=std::cos(angle),s=std::sin(angle);
         const Matrix4 model{c,0,-s,0,0,1,0,0,s,0,c,0,p[0],p[1],p[2],1};
         const auto mvp=MultiplyMatrices(view_projection,model);
-        vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
-        vkCmdDraw(command_buffer,flight.count,1,flight.first,0);
+        meshes.Draw(mvp,flight.count,flight.first);
     }
     for (const auto& child : state.children.actors) {
         if (!child.active) continue;
@@ -8331,13 +8451,11 @@ void QuestScene::RecordDraw(
         const Matrix4 transform{
             c, 0.0F, -s, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,
             s, 0.0F, c, 0.0F, shift[0], shift[1], shift[2], 1.0F};
+        if(culled_clip(clip,transform))continue;
         const auto mvp = MultiplyMatrices(view_projection, transform);
-        vkCmdPushConstants(command_buffer, state.pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
-            0, sizeof(float) * mvp.size(), mvp.data());
         const auto frame = std::min(clip.frame_count-1U, static_cast<std::uint32_t>(
             std::fmod(child.age, clip.duration) / clip.duration * clip.frame_count));
-        vkCmdDraw(command_buffer, model->vertex_count, 1,
-            clip.first_vertex + frame * model->vertex_count, 0);
+        meshes.Draw(mvp, model->vertex_count, clip.first_vertex + frame * model->vertex_count);
     }
     bool mounted=(state.map_id==2||IsRemChaseMap(state.map_id)||IsFlyKeysMap(state.map_id))&&state.broom.active;
 #if HPVR_ENABLE_QUIDDITCH_RUNTIME
@@ -8353,6 +8471,7 @@ void QuestScene::RecordDraw(
         const auto mvp=MultiplyMatrices(view_projection,model);
         const auto frame=std::min(avatar.frame_count-1,static_cast<unsigned>(
             std::fmod(state.bean_time,avatar.duration)/avatar.duration*avatar.frame_count));
+        meshes.Scene();
         vkCmdBindVertexBuffers(command_buffer,0,1,&state.broom_avatar_buffer,&offset);
         vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
         vkCmdDraw(command_buffer,avatar.vertex_count,1,frame*avatar.vertex_count,0);
@@ -8363,8 +8482,7 @@ void QuestScene::RecordDraw(
         const auto p=owl.scroll;
         const Matrix4 model{1,0,0,0,0,1,0,0,0,0,1,0,p[0],p[1],p[2],1};
         const auto mvp=MultiplyMatrices(view_projection,model);
-        vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
-        vkCmdDraw(command_buffer,state.return_scroll.count,1,state.return_scroll.first,0);
+        meshes.Draw(mvp,state.return_scroll.count,state.return_scroll.first);
     }
     if(state.map_id==kHogwartsReturnMapId)for(const auto& candy:state.return_duel.crackers){
         if(!cracker::Active(candy))continue;
@@ -8376,8 +8494,7 @@ void QuestScene::RecordDraw(
         const float angle=candy.phase==cracker::Phase::Flying?candy.age*8.F:0,c=std::cos(angle),s=std::sin(angle);
         const Matrix4 model{c,s,0,0,-s,c,0,0,0,0,1,0,candy.position[0],candy.position[1],candy.position[2],1};
         const auto mvp=MultiplyMatrices(view_projection,model);
-        vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
-        vkCmdDraw(command_buffer,visual.count,1,clip.first_vertex+frame*visual.count,0);
+        meshes.Draw(mvp,visual.count,clip.first_vertex+frame*visual.count);
     }
     const auto* apple_battle=state.map_id==kHogwartsReturnMapId?&state.hogwarts_return:state.lumos_peeves_loaded?&state.lumos_peeves:nullptr;
     if(apple_battle)for(const auto& apple:apple_battle->apples){
@@ -8385,8 +8502,7 @@ void QuestScene::RecordDraw(
         const float angle=apple.age*9.6F,c=std::cos(angle),s=std::sin(angle);
         const Matrix4 model{c,s,0,0,-s,c,0,0,0,0,1,0,apple.position[0],apple.position[1],apple.position[2],1};
         const auto mvp=MultiplyMatrices(view_projection,model);
-        vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
-        vkCmdDraw(command_buffer,state.return_apple.count,1,state.return_apple.first,0);
+        meshes.Draw(mvp,state.return_apple.count,state.return_apple.first);
     }
     // ThrownRemembrall (Show/Hide on IPRemembrall) and the bobbing Bludger mines.
     if(IsRemChaseMap(state.map_id)&&state.remchase.loaded){
@@ -8396,8 +8512,7 @@ void QuestScene::RecordDraw(
             const auto p=rc.frame.ToScene(uu);const float c=std::cos(spin),s=std::sin(spin);
             const Matrix4 model{c,0,-s,0,0,1,0,0,s,0,c,0,p[0],p[1],p[2],1};
             const auto mvp=MultiplyMatrices(view_projection,model);
-            vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
-            vkCmdDraw(command_buffer,visual.count,1,visual.first,0);
+            meshes.Draw(mvp,visual.count,visual.first);
         };
         if(rc.chase.remembrall_visible)draw_visual(rc.remembrall_mesh,rc.chase.remembrall_location,float(rc.clock*6.0));
         const auto bob=remchase::MineBob(rc.clock);
@@ -8406,13 +8521,15 @@ void QuestScene::RecordDraw(
     }
     for(const auto& prop:state.fx_props.draws){  // thorns, fire seeds, debris, the flute
         const auto mvp=MultiplyMatrices(view_projection,prop.model);
-        vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(float)*mvp.size(),mvp.data());
-        vkCmdDraw(command_buffer,prop.mesh.count,1,prop.mesh.first,0);
+        meshes.Draw(mvp,prop.mesh.count,prop.mesh.first);
     }
+    HPVR_DRAW_GROUP(5);
+    meshes.Scene();
     RecordMirrorComposite(command_buffer,view_projection,width,height);
     RecordSurfacePass(command_buffer,state.pipeline_layout,state.pipeline,state.vertex_buffer,state.surface_pass,
         state.doors,state.dark_lights,view_projection,map_lights,state.effects_clock.Seconds());
-    vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.ghost_pipeline);
+    meshes.Changed();
+    meshes.Bind(state.ghost_pipeline);
     for(std::size_t i=0;i<state.character_draws.size();++i){
         const bool translucent=state.character_draws[i].opacity<1||cloaked(i); // Actor.Opacity (InvisHarry 0.4); cloaked InvisibleHarry
         if(!translucent&&!(state.map_id!=0?(state.character_draws[i].flying&&AsciiFold(state.character_draws[i].class_name)!="harrypotter.hedwig"):state.character_draws[i].actor_reference==3148))continue;
@@ -8425,12 +8542,13 @@ void QuestScene::RecordDraw(
             sizeof(float)*16,sizeof(actor_lights),&actor_lights);
         if(!boss){draw_character(i);continue;}
         // Nearest surface only: without this his own back faces overpaint his face.
-        vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.ghost_prepass_pipeline);
+        meshes.Bind(state.ghost_prepass_pipeline);
         draw_character(i);
-        vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.ghost_equal_pipeline);
+        meshes.Bind(state.ghost_equal_pipeline);
         draw_character(i);
-        vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.ghost_pipeline);
+        meshes.Bind(state.ghost_pipeline);
     }
+    meshes.Scene();
     vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,
         sizeof(float)*16,sizeof(no_dark_lights),&no_dark_lights);
 }
@@ -8439,22 +8557,21 @@ void QuestScene::RecordFrontDraw(VkCommandBuffer command_buffer,const Matrix4& v
     const auto& state=*state_;
     const bool pinned=!state.frontend.Visible()&&state.frontend.debug_pinned&&!IsCutscenePlaying();
     if(!IsGpuReady()||!state.front_anchor_valid||(!state.frontend.Visible()&&!pinned))return;
+    if(pinned||state.frontend.VrPanel()){
+        DrawVrPanel(command_buffer,state.vr_panel,MultiplyMatrices(view_projection,state.front_transform));
+        return;
+    }
     const AuthoredDarkLightPush no_dark_lights{};
     vkCmdPushConstants(command_buffer, state.pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
         sizeof(float) * 16, sizeof(no_dark_lights), &no_dark_lights);
     vkCmdBindDescriptorSets(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.pipeline_layout,0,1,&state.descriptor_set,1,&state.abyss_disabled_offset);
     constexpr VkDeviceSize offset=0;vkCmdBindVertexBuffers(command_buffer,0,1,&state.vertex_buffer,&offset);
-        const auto found=state.front_draws.find(pinned?std::to_string(int(FrontScreen::Debug))+"_0_pinned":
-            state.frontend.screen==FrontScreen::Credits?kCreditsPageKey:state.frontend.DrawKey());
+        const auto found=state.front_draws.find(state.frontend.screen==FrontScreen::Credits?kCreditsPageKey:state.frontend.DrawKey());
         if(found==state.front_draws.end())return;
         vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,state.frontend_pipeline);
         const auto mvp=MultiplyMatrices(view_projection,state.front_transform);
         vkCmdPushConstants(command_buffer,state.pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,
             0,sizeof(float)*mvp.size(),mvp.data());
-        if(state.frontend.screen==FrontScreen::Vr){
-            const auto common=state.front_draws.find("vr_common_"+std::to_string(state.frontend.selection));
-            if(common!=state.front_draws.end())vkCmdDraw(command_buffer,common->second.count,1,common->second.first,0);
-        }
         vkCmdDraw(command_buffer,found->second.count,1,found->second.first,0);
         if(state.frontend.screen==FrontScreen::Credits)DrawCreditsRoll(state.frontend,[&](const std::string& key,float y){
             const auto line=state.front_draws.find(key);if(line==state.front_draws.end())return;
@@ -8471,14 +8588,6 @@ void QuestScene::RecordFrontDraw(VkCommandBuffer command_buffer,const Matrix4& v
             vkCmdBindVertexBuffers(command_buffer,0,1,&state.notice_buffer,&offset);
             vkCmdDraw(command_buffer,state.notice_count,1,0,0);
             vkCmdBindVertexBuffers(command_buffer,0,1,&state.vertex_buffer,&offset);
-        }
-        if(state.frontend.screen==FrontScreen::Vr){
-            for(const auto& key:{"vr_scale_"+std::to_string(state.frontend.vr.render_scale),"vr_ssr_"+std::to_string(state.frontend.vr.ssr),"vr_hz_"+std::to_string(state.frontend.vr.refresh_rate),"vr_voice_status_"+std::to_string(state.voice_status),
-                "vr_turning_"+std::to_string(static_cast<int>(state.frontend.vr.turning_mode)),"vr_turn_speed_"+std::to_string(state.frontend.vr.smooth_turn_speed),"vr_gpu_boost_"+std::to_string(int(state.frontend.vr.gpu_boost)),
-                "vr_subtitles_"+std::to_string(state.frontend.vr.subtitles)}){
-                const auto value=state.front_draws.find(key);
-                if(value!=state.front_draws.end())vkCmdDraw(command_buffer,value->second.count,1,value->second.first,0);
-            }
         }
         if(state.frontend.screen==FrontScreen::Pause||state.frontend.screen==FrontScreen::Report){
             const auto& p=state.frontend.progress;
@@ -8504,13 +8613,10 @@ void QuestScene::RecordFrontDraw(VkCommandBuffer command_buffer,const Matrix4& v
                 if(range!=state.front_draws.end()&&range->second.count)vkCmdDraw(command_buffer,range->second.count,1,range->second.first,0);
             }
         }
-        if(state.frontend.screen==FrontScreen::Debug||pinned){
-            vkCmdBindVertexBuffers(command_buffer,0,1,&state.perf_buffer,&offset);
-            vkCmdDraw(command_buffer,state.perf_count,1,0,0);
-        }
 }
 
 void QuestScene::RecordHudDraw(VkCommandBuffer command_buffer,const Matrix4& view_projection)const{
+    HPVR_DRAW_GROUP(8);
     const auto& state=*state_;
     if(!IsGpuReady()||state.frontend.Visible())return;
     RecordSubtitleDraw(command_buffer,view_projection); // also during cutscenes
@@ -8608,23 +8714,11 @@ void QuestScene::RecordHudDraw(VkCommandBuffer command_buffer,const Matrix4& vie
     }
 }
 
+#include "quest_screen_fade.inl"
 void QuestScene::RecordDeathFade(VkCommandBuffer command_buffer)const{
     const auto& s=*state_;if(!IsGpuReady())return;
-    std::array<float,4> fade{0,0,0,std::clamp(s.death_time/.4F,0.0F,1.0F)};
-    if(s.death_time<0){
-        // TriggeredViewFlash reuses the full-view fade quad (comfort-capped tint).
-        const auto tint=world_fx::FlashTint(s.world_fx);  // zero while world-fx drawing is off
-        const float black_fade=CutsceneBlackAlpha();  // the one owner of FadeIn/FadeOut, level opening and shot cuts
-        if(tint[3]<=.002F&&black_fade<=.002F&&s.snare.pen_fade>.002F){
-            fade={0,0,0,std::min(s.snare.pen_fade,1.0F)*.9F};  // head outside the closed pen
-        }else if(tint[3]<=.002F&&black_fade<=.002F){
-            // Its own flash model (only fires where world-fx does not own the flash).
-            const auto flash=lumos::FlashTint(s.lumos.flash);
-            if(flash[3]<=0)return;
-            fade=flash;
-        }else if(black_fade>=tint[3])fade={0,0,0,black_fade};
-        else fade={tint[0]/tint[3],tint[1]/tint[3],tint[2]/tint[3],tint[3]};
-    }
+    const auto fade=ScreenFade();
+    if(fade[3]<=0)return;
     vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,s.death_pipeline);
     constexpr VkDeviceSize offset=0;vkCmdBindVertexBuffers(command_buffer,0,1,&s.guide_vertex_buffer,&offset);
     const Matrix4 clip{2,0,0,0,0,2,0,0,0,0,1,0,-1,0,0,1};
@@ -8761,10 +8855,11 @@ void QuestScene::RecordSpellDraw(
     const VkCommandBuffer command_buffer,
     const std::uint32_t width,
     const std::uint32_t height,
-    const std::array<float, 16>& view_projection) const {
+    const std::array<float, 16>& view_projection,bool uploaded) const {
+    HPVR_DRAW_GROUP(7);
     const State& state = *state_;
     const float effect_seconds = state.effects_clock.Seconds();
-    if (!state.frontend.WorldVisible() || !IsGpuReady() ||
+    if (!state.frontend.WorldVisible() || !IsGpuReady() || WorldFullyCovered() ||
         (!state.broom.active && state.flames.empty() && state.glows.empty() && state.ambient_emitters.empty() && state.lock_emitters.empty() &&
          !state.charms.held_block && !state.basic_cast.charging && !state.basic_cast.flying &&
          !state.projectile.flying &&
@@ -8794,7 +8889,17 @@ void QuestScene::RecordSpellDraw(
     vkCmdBindVertexBuffers(command_buffer, 0, 1,
                            &state.particle_vertex_buffer, &offset);
     constexpr std::size_t kParticlesPerEmitter = 5;
-    auto* candle_output=static_cast<ParticleGpuVertex*>(state.candle_particle_mapped);
+    // Both eyes build the same vertices. Once the first eye is submitted the GPU may be reading them, so the second
+    // build goes to ordinary memory.
+    ParticleGpuVertex* repeat=nullptr;
+    if(uploaded){
+        const std::size_t largest=std::max<std::size_t>({state.candle_particle_capacity,state.particle_fx_gpu.vertex_capacity,
+            kBroomHoopVertexCapacity,kMaximumOriginalSpellParticles*6});
+        if(state.particle_repeat.size()<largest)state.particle_repeat.resize(largest);
+        repeat=state.particle_repeat.data();
+    }
+    const auto upload=[&](void* mapped){return repeat&&mapped?repeat:static_cast<ParticleGpuVertex*>(mapped);};
+    auto* candle_output=upload(state.candle_particle_mapped);
     std::uint32_t candle_vertices=0;
     const std::array<float,3> effect_head{state.effect_view_transform[12],state.effect_view_transform[13],state.effect_view_transform[14]};
     const auto append_sprite=[&](const std::array<float,3>& center,float size,
@@ -8819,7 +8924,7 @@ void QuestScene::RecordSpellDraw(
     // Preview rows batch their torch quads into the candle buffer:
     // one draw instead of 10 per torch (the buffer cap is above every row's torch count).
     std::vector<std::uint32_t> torch_keep;
-    const bool batch_torches=state.culling.enabled&&candle_output;
+    const bool batch_torches=state.culling.preview_row&&candle_output;
     if(batch_torches)(void)perf::SelectTorchFlames(state.culling.flame_positions,state.culling.flame_scales,effect_head,
         perf::kQuest3Budget.torch_flames,perf::kTorchCullMeters,torch_keep);
     for (const auto& flame : state.flames) {
@@ -8919,7 +9024,7 @@ void QuestScene::RecordSpellDraw(
     // Generic ParticleFX emitters, spawn bursts and TriggerLight
     // glows (world_fx simulation) with their own textures and blend modes.
     RecordParticleFx(state.particle_fx_gpu,command_buffer,state.world_fx,state.effect_view_transform,view_projection,
-        state.particle_pipeline_layout,state.particle_pipeline,state.particle_vertex_buffer);
+        state.particle_pipeline_layout,state.particle_pipeline,state.particle_vertex_buffer,repeat);
     if(!state.lock_emitters.empty()){
         auto emitters=state.lock_emitters;
         for(auto& e:emitters){
@@ -8980,7 +9085,7 @@ void QuestScene::RecordSpellDraw(
     // One batched, animated original-texture emitter; same placement for both eyes.
     if(state.map_id==2&&(state.broom.active||(state.broom.phase==0&&state.intro_cutscene.playing)||!state.broom.vanishing.empty())&&state.broom_particle_mapped){  // intro, vanishing
         const auto count=BuildBroomHoopVertices(state.broom,state.broom_visuals,state.broom.seconds,state.effect_view_transform,
-            static_cast<ParticleGpuVertex*>(state.broom_particle_mapped),kBroomHoopVertexCapacity);
+            upload(state.broom_particle_mapped),kBroomHoopVertexCapacity);
         const ParticlePushConstants push{view_projection,{1,1,1,1},state.broom_visuals.texture_layer,{}, {0,0,1,1}};
         vkCmdPushConstants(command_buffer,state.particle_pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(push),&push);
         vkCmdBindVertexBuffers(command_buffer,0,1,&state.broom_particle_buffer,&offset);
@@ -8996,7 +9101,7 @@ void QuestScene::RecordSpellDraw(
             CollectFlyKeysHoops(state.flykeys);
         const auto count=hoops.empty()?0:BuildQuidditchHoopVertices(hoops,state.broom_visuals,
             match_hoops?static_cast<float>(state.quidditch.match->level_time()):state.flykeys.game.play_time,
-            state.effect_view_transform,static_cast<ParticleGpuVertex*>(state.broom_particle_mapped),kBroomHoopVertexCapacity);
+            state.effect_view_transform,upload(state.broom_particle_mapped),kBroomHoopVertexCapacity);
         if(count){
             const ParticlePushConstants push{view_projection,{1,1,1,1},state.broom_visuals.texture_layer,{}, {0,0,1,1}};
             vkCmdPushConstants(command_buffer,state.particle_pipeline_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(push),&push);
@@ -9040,7 +9145,7 @@ void QuestScene::RecordSpellDraw(
         const auto particles=state.lumos.projectile?LumosProjectileParticles(state.lumos,cast):
             BuildOriginalSpellParticles(cast.origin,cast.direction,elapsed,flight,cast.impacting&&cast.hit_effects,
             cast.target.serial,SpellParticleStyle(cast.spell));
-        auto* output=static_cast<ParticleGpuVertex*>(state.spell_particle_mapped);unsigned count=0;
+        auto* output=upload(state.spell_particle_mapped);unsigned count=0;
         for(const auto& p:particles){
             if(count+6>kMaximumOriginalSpellParticles*6)break;
             std::array<float,3> normal{},right{},up{};
@@ -9222,7 +9327,7 @@ bool QuestScene::GestureTargetLocked() const{return CanCast()&&(IsGestureLesson(
 void QuestScene::SetVoiceStatus(unsigned status){
     status=std::min(status,7U);
     if(state_->voice_status!=status){
-        state_->voice_status=status;
+        state_->voice_status=state_->frontend.voice_status=status;
         HPVR_LOGI("[hpvr.quest.voice] status=STATE_CHANGE state=%u waveform_log=NONE",status);
     }
 }
@@ -9415,6 +9520,7 @@ void QuestScene::StartOpening(){
 }
 void QuestScene::RestoreCurrentProgress(){
     auto& state=*state_;auto& front=state.frontend;
+    const auto near_level=UseCollisionGrid(state);
     if(state.map_id!=0){RestoreTransferredProgress(front.progress,front.slot);return;}
     state.audio.ClearEffects();  // map 0 restore: same pool clear as RestoreTransferredProgress
         state.lesson_finish_pending=false;state.first_step.Reset();state.exit_return={};
@@ -9625,7 +9731,7 @@ void QuestScene::SaveCheckpoint(bool authored){
 #ifdef HPVR_DEVELOPER_MAPS
 #include "quest_bench_runtime.inl"
 #include "quest_flow_bench.inl"
-#ifdef HPVR_PCVR
+#if defined(HPVR_PCVR)
 #include "quest_bench_probes.inl"  // pickup life-cycle log, dump
 #include "quest_progress_bench.inl"  // floors probe
 #include "quest_health_frog_bench.inl"  // `health`, `frogroll`
@@ -9666,18 +9772,20 @@ void QuestScene::SkipOpening(){
     HPVR_LOGI("[hpvr.quest.cutscene.skip] status=%s",state.intro_cutscene.playing?"FAILED":"COMPLETE");
 }
 void QuestScene::UpdateFrontEnd(const LocomotionInput& input,bool confirm,bool back,
-                                const ViewPose& head,float yaw){
+                                const ViewPose& head,float yaw,const vrmenu::Input* vr_input){
     State& state=*state_;auto& front=state.frontend;
+    const auto near_level=UseCollisionGrid(state);
     state.last_player=head.position;state.last_yaw=yaw;
     if(state.map_id==2||IsRemChaseMap(state.map_id)||IsFlyKeysMap(state.map_id)){  // shared broom input
         Matrix4 pose{};
         if(BuildRigidTransform(head,&pose)){
             if(IsFlyKeysMap(state.map_id))state.flykeys.head_forward_scene={-pose[8],-pose[9],-pose[10]};  // catch presentation
             state.broom.input.planar_forward={-pose[8],0,-pose[10]};
-            state.broom.input.forward=input.move_active?input.move_y:0;
-            state.broom.input.strafe=input.move_active?input.move_x:0;
-            state.broom.input.vertical=input.turn_active?input.turn_y:0;
-            state.broom.boost=input.sprint;
+            const bool flying=!front.VrPanel(); // there the sticks choose rows
+            state.broom.input.forward=flying&&input.move_active?input.move_y:0;
+            state.broom.input.strafe=flying&&input.move_active?input.move_x:0;
+            state.broom.input.vertical=flying&&input.turn_active?input.turn_y:0;
+            state.broom.boost=flying&&input.sprint;
         }
     }
     // The confirm button is the GameBump "hit Malfoy" action.
@@ -9688,7 +9796,8 @@ void QuestScene::UpdateFrontEnd(const LocomotionInput& input,bool confirm,bool b
         state.flykeys.action_pressed=true;
     const bool was_visible=front.Visible();
     const auto old_progress=front.progress;
-    const auto action=front.Input(input.move_active?input.move_y:0,confirm,back,input.move_active?input.move_x:0);
+    if(vr_input)front.vr_has_xy=vr_input->has_xy;
+    const auto action=vr_input&&front.VrPanel()?front.VrInput(*vr_input):front.Input(input.move_active?input.move_y:0,confirm,back,input.move_active?input.move_x:0);
     switch(action){
     case FrontAction::StartSelectedLevel:{
         ProgressSave start{};
@@ -9743,6 +9852,7 @@ void QuestScene::UpdateFrontEnd(const LocomotionInput& input,bool confirm,bool b
     case FrontAction::SaveMenu:
         SaveCheckpoint();state.audio.StopDialogue();state.audio.SelectMusic(0);break;
     case FrontAction::InterludeNext:InterludeInput(state,false);break;
+    case FrontAction::RecenterView:state.recenter_wanted=true;break;
     case FrontAction::EndGameNext:EndingInput(state);break;  // folio -> credits -> MAIN
     case FrontAction::SkipScene:
         if(front.screen==FrontScreen::Story&&front.story_interlude)InterludeInput(state,true);
@@ -9836,6 +9946,7 @@ void QuestScene::StartPickupFlight(std::int32_t actor_reference){
 }
 void QuestScene::UpdateBasicCast(const ViewPose& wand,bool tracked,bool held,float seconds){
     auto& state=*state_;Matrix4 model{};
+    const auto near_level=UseCollisionGrid(state);
     // The wand hand closing (trigger) on the presented key is the catch.
     if(IsFlyKeysMap(state.map_id)&&state.flykeys.loaded){
         auto& rt=state.flykeys;Matrix4 hand{};
@@ -9897,12 +10008,13 @@ void QuestScene::UpdateBasicCast(const ViewPose& wand,bool tracked,bool held,flo
         break;
     }
     const bool locked=capture_target&&state.wand_lock_valid;
-    float distance=24;
+    float distance=24;std::optional<float> world_hit;  // the same ray decides the aim and the target
     if(!active){state.aim_actor=0;state.wand_lock_valid=false;state.wand_cast_consumed=held;}
     const bool aiming=held||state.basic_cast.charging;
     if(active&&aiming&&!locked&&!state.wand_cast_consumed){
         state.aim_actor=0;
-        distance=block_volumes::RayDistance(state.block_volumes,tip,direction,BasicRayDistance(state.collision_triangles,tip,direction));
+        world_hit=block_volumes::RayDistance(state.block_volumes,tip,direction,BasicRayDistance(state.collision_triangles,tip,direction));
+        distance=*world_hit;
         if(state.map_id==0)distance=std::min(distance,BasicRayDistance(state.prop_aim_triangles,tip,direction));
         for(const auto& actor:state.character_draws){
             if(!actor.enabled||actor.child_template||actor.player)continue;
@@ -9924,7 +10036,8 @@ void QuestScene::UpdateBasicCast(const ViewPose& wand,bool tracked,bool held,flo
     }
     if(active&&aiming&&!locked&&!state.wand_cast_consumed&&IsWalkingSpellMap(state.map_id)&&!state.charms.held_block){
         float target_distance=24;
-        const auto target=FindChallengeSpellTarget(tip,direction,&target_distance,&state.aim_minimum,&state.aim_maximum);
+        const auto target=FindChallengeSpellTarget(tip,direction,&target_distance,&state.aim_minimum,&state.aim_maximum,
+            HPVR_PERF_SWITCH("cpu1",1)?world_hit:std::nullopt);
         if(target&&target_distance<=distance+.03F){state.aim_actor=target;distance=target_distance;}
     }
     auto aim=AddVector(tip,ScaleVector(direction,std::max(0.02F,distance-0.025F)));
@@ -10492,6 +10605,7 @@ void QuestScene::AdvanceIntroCutscene(const float delta_seconds) {
 
 void QuestScene::Advance(const float delta_seconds) {
     State& state = *state_;
+    const auto near_level=UseCollisionGrid(state);
     if(!state.frontend.WorldVisible())state.house_point_hud.Reset(state.frontend.progress.house_points[campaign::kGryffindor]);
     else state.house_point_hud.Advance(state.frontend.progress.house_points[campaign::kGryffindor],delta_seconds,
         !state.tracking_active||state.frontend.PausesWorld());
@@ -10936,6 +11050,7 @@ bool QuestScene::ResolvePlayerMovement(
     const std::array<float, 3>& requested_displacement,
     LocomotionMove* const output) const {
     State& state = *state_;
+    const auto near_level=UseCollisionGrid(state);
     const bool climbing=state.climb.active;
     const bool ok=ResolvePlayerMovementUnguarded(capsule_center,requested_displacement,output);
     if(ok&&output&&IsWalkingSpellMap(state.map_id)&&!climbing&&!state.climb.active&&!state.restore_pending&&state.death_time<0){
@@ -11140,9 +11255,9 @@ bool QuestScene::ResolvePlayerMovementUnguarded(
 
 std::int32_t QuestScene::FindChallengeSpellTarget(const std::array<float,3>& origin,
     const std::array<float,3>& direction,float* distance,
-    std::array<float,3>* bounds_min,std::array<float,3>* bounds_max) const{
+    std::array<float,3>* bounds_min,std::array<float,3>* bounds_max,std::optional<float> world_hit) const{
     const auto& state=*state_;
-    float nearest=block_volumes::RayDistance(state.block_volumes,origin,direction,BasicRayDistance(state.collision_triangles,origin,direction));
+    float nearest=world_hit?*world_hit:block_volumes::RayDistance(state.block_volumes,origin,direction,BasicRayDistance(state.collision_triangles,origin,direction));
     std::int32_t target=0;
     const auto test=[&](std::int32_t reference,const std::array<float,3>& low,const std::array<float,3>& high){
         float a=0,b=nearest+.025F;
@@ -11299,6 +11414,7 @@ void QuestScene::LaunchChallengeSpell(const std::array<float,3>& origin,const st
 bool QuestScene::DispatchFlipendo(const FlipendoEvent& event) {
     if(!CanCast())return true;
     auto& state=*state_;
+    const auto near_level=UseCollisionGrid(state);
     if(HasWalkingSpellLesson(state.map_id)&&state.charms.active_lesson>=0){SubmitCharmsLesson(event.score);return true;}
     if(IsWalkingSpellMap(state.map_id)){
         if(event.spell!=ActiveGestureSpell())return true;
@@ -11455,6 +11571,7 @@ bool QuestScene::GetCinematicCameraPose(ViewPose* output,bool* first_person) con
     if(!output)return false;
     const auto& scene=state_->intro_cutscene;
     if(!IsCutscenePlaying()||state_->frontend.PausesWorld())return false;
+    const auto near_level=UseCollisionGrid(*state_);
     // Camera selection leaves authored tracks/cues and actor animation intact.
     // The actor root avoids the exaggerated vertical motion of a head bone.
     if(state_->frontend.vr.first_person_cutscenes){

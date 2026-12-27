@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 
+#include "hpvr/quest_collision_grid.h"
+
 namespace hpvr::quest::gnome {
 
 // Same near-contact and visibility tolerance as the scene's targeting ray,
@@ -32,22 +34,24 @@ bool CanSee(const Triangles& triangles,const std::array<float,3>& origin,
     if(!std::isfinite(distance)||distance>24)return false;
     const float inverse=1/distance;
     const std::array<float,3> direction{delta[0]*inverse,delta[1]*inverse,delta[2]*inverse};
-    for(const auto& triangle:triangles){
+    bool clear=true;
+    collision::AlongRay(triangles,origin,direction,distance,[&](std::size_t,const auto& triangle){
         if(triangle.maximum[0]<minimum[0]||triangle.minimum[0]>maximum[0]||
            triangle.maximum[1]<minimum[1]||triangle.minimum[1]>maximum[1]||
-           triangle.maximum[2]<minimum[2]||triangle.minimum[2]>maximum[2])continue;
+           triangle.maximum[2]<minimum[2]||triangle.minimum[2]>maximum[2])return distance;
         const auto e1=subtract(triangle.vertices[1],triangle.vertices[0]);
         const auto e2=subtract(triangle.vertices[2],triangle.vertices[0]);
         const auto p=cross(direction,e2);const float determinant=dot(e1,p);
-        if(std::abs(determinant)<1e-7F)continue;
+        if(std::abs(determinant)<1e-7F)return distance;
         const auto relative=subtract(origin,triangle.vertices[0]);
-        const float u=dot(relative,p)/determinant;if(u<0||u>1)continue;
+        const float u=dot(relative,p)/determinant;if(u<0||u>1)return distance;
         const auto q=cross(relative,e1);const float v=dot(direction,q)/determinant;
-        if(v<0||u+v>1)continue;
+        if(v<0||u+v>1)return distance;
         const float hit=dot(e2,q)/determinant;
-        if(hit>=.01F&&hit+.03F<distance)return false;
-    }
-    return true;
+        clear=!(hit>=.01F&&hit+.03F<distance);
+        return clear?distance:-1.F;
+    });
+    return clear;
 }
 
 } // namespace hpvr::quest::gnome

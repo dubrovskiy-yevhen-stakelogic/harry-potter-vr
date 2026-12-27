@@ -1,5 +1,5 @@
 // Preview-row draw culling: frustum, world runs, merge, torch cap,
-// route sampling, and the scene wiring that keeps maps 0-5 unculled.
+// route sampling, and that culling never loses a triangle that shows.
 // With an owned install root: the world runs of every preview map 6-28
 // partition the BSP exactly and the culled draw never exceeds the full draw.
 // Eye-relative sky (kEyeRelativeSkyFlag, rows 8/10 kMapGrounds) is never culled.
@@ -8,11 +8,14 @@
 #include "hpvr/hp1_package_linker.h"
 #include "hpvr/hp1_gesture_c.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -203,33 +206,59 @@ void TestRows(){
         "the PCVR build never culls, so PCVR visuals stay unchanged");
 }
 
-void TestWiring(){
-    const auto directory=std::filesystem::path(__FILE__).parent_path()/"../../../android/app/src/main/cpp";
-    std::ifstream input(directory/"quest_scene.cpp");Check(input.good(),"Android scene source available");
-    const std::string scene{std::istreambuf_iterator<char>(input),{}};
-    Check(scene.find("if(perf::RendererCullsRow(map_id)){")!=std::string::npos,"culling data only on Quest preview rows");
-    Check(scene.find("if(perf::RendererCullsRow(map_id)){")>scene.find("LoadCharmsMetadata(data_root,quest_census"),
-          "culling bounds are built after the loaders that add prop and vertex ranges");
-    Check(scene.find("const bool culling=state.culling.enabled&&frustum.valid;")!=std::string::npos,"draw culling gated on the row");
-    Check(scene.find("}else\n    if(state.mirrors.empty())vkCmdDraw(command_buffer,state.map_vertex_count,1,0,0);")!=std::string::npos,
-          "the full world draw stays the path for maps 0-5");
-    Check(scene.find("vkCmdDrawIndexed(command_buffer,range.count,1,range.first,0,0);")!=std::string::npos&&
-          scene.find("perf::BuildWorldClusters(std::span<const GpuVertex>(state.vertices),state.map_vertex_count,skip)")!=std::string::npos,
-          "the preview world draw is indexed by cluster, mirrors left out");
-    Check(scene.find("const bool batch_torches=state.culling.enabled&&candle_output;")!=std::string::npos,"torch batching gated on the row");
-    Check(scene.find("static_assert(perf::kEyeRelativeSkyFlag==kBroomSkyFlag,")!=std::string::npos,
-          "the cluster sky flag is tied to the cook's kBroomSkyFlag");
-    {
-        std::ifstream environment(directory/"quest_broom_environment.inl"),vertex(directory/"shaders/hogwarts.vert");
-        Check(environment.good()&&vertex.good(),"sky cook and vertex shader sources available");
-        const std::string cook{std::istreambuf_iterator<char>(environment),{}},shader{std::istreambuf_iterator<char>(vertex),{}};
-        Check(cook.find("constexpr std::uint32_t kBroomSkyFlag=0x08000000U;")!=std::string::npos,"cook sky flag value");
-        Check(shader.find("if ((in_polygon_flags & 0x08000000u)!=0u) {")!=std::string::npos&&
-              shader.find("in_position+eye.dark_position_radius[0].xyz")!=std::string::npos,
-              "hogwarts.vert draws the flagged sky at in_position+eye, so its cooked position is not where it shows");
+// What the renderer promises, over many rooms, heads and draw caps: a triangle that shows in the picture is
+// drawn, none is drawn twice, mirror surfaces stay out and the eye-relative sky stays in.
+void TestNothingVisibleIsLost(){
+    std::mt19937 random(16);
+    const auto pick=[&](float low,float high){return low+(high-low)*float(random()%10000U)/9999.F;};
+    std::uint64_t shown=0,left_out=0;
+    for(int room=0;room<6;++room){
+        std::vector<FV> v;
+        for(int i=0;i<3000;++i){
+            const std::uint32_t flags=i%250==0?perf::kEyeRelativeSkyFlag:0U;
+            const float size=i%40==0?12.F:.8F;  // some walls are longer than a cluster cell
+            const perf::Vec3 at{pick(-60,60),pick(-4,8),pick(-60,60)};
+            for(int k=0;k<3;++k)v.push_back({{at[0]+pick(-size,size),at[1]+pick(-size,size),at[2]+pick(-size,size)},flags});
+        }
+        const auto n=std::uint32_t(v.size());
+        const std::vector<std::pair<unsigned,unsigned>> mirror{{300,60},{6000,3}};
+        const auto in_mirror=[&](std::uint32_t i){return (i>=300&&i<360)||(i>=6000&&i<6003);};
+        const auto clusters=perf::BuildWorldClusters(std::span<const FV>(v),n,mirror);
+        for(int head=0;head<12;++head){
+            const perf::Vec3 eye{pick(-50,50),pick(0,3),pick(-50,50)};
+            const auto view=View(eye,pick(-3.14F,3.14F));
+            std::vector<perf::DrawRange> ranges;
+            // No far skip here: it may drop what is smaller than a pixel.
+            const auto stats=perf::VisibleWorldRanges(clusters.chunks,perf::FrustumFromMatrix(view),eye,ranges,head%3?perf::kMaximumWorldDraws:3,0);
+            std::vector<int> drawn(n,0);
+            for(const auto& r:ranges)for(auto i=r.first;i<r.first+r.count;++i)++drawn[clusters.indices[i]];
+            Check(ranges.size()<=(head%3?perf::kMaximumWorldDraws:3)&&stats.vertices<=n,"draw cap");
+            for(std::uint32_t i=0;i<n;i+=3){
+                Check(drawn[i]==drawn[i+1]&&drawn[i]==drawn[i+2]&&drawn[i]<=1,"whole triangles, each at most once");
+                if(in_mirror(i)){Check(!drawn[i],"a mirror surface is not part of the world draw");continue;}
+                if(v[i].polygon_flags){Check(drawn[i]==1,"the sky is always drawn");continue;}
+                bool inside=false;
+                for(unsigned k=0;k<3;++k){
+                    const auto& p=v[i+k].position;std::array<float,4> c{};
+                    for(unsigned a=0;a<4;++a)c[a]=view[a]*p[0]+view[4+a]*p[1]+view[8+a]*p[2]+view[12+a];
+                    inside=inside||(c[3]>0&&std::abs(c[0])<c[3]&&std::abs(c[1])<c[3]&&c[2]>0&&c[2]<c[3]);
+                }
+                if(inside){Check(drawn[i]==1,"a triangle in the picture is drawn");++shown;}
+                left_out+=!drawn[i];
+            }
+        }
     }
-    for(const char* hook:{"culled(state.culling.props,","culled(state.culling.doors,","culled(state.culling.characters,index,translation)","culled(state.culling.beans,"})
-        Check(scene.find(hook)!=std::string::npos,"every per-draw cull hook is wired");
+    Check(shown>1000&&left_out>1000,"the rooms show something and hide something");
+}
+
+// The one contract that no compiler sees: the shader moves vertices with this flag to the eye.
+void TestSkyFlagInShader(){
+    std::ifstream vertex(std::filesystem::path(__FILE__).parent_path()/"../../../android/app/src/main/cpp/shaders/hogwarts.vert");
+    Check(vertex.good(),"vertex shader source available");
+    std::string shader{std::istreambuf_iterator<char>(vertex),{}};
+    std::ranges::transform(shader,shader.begin(),[](unsigned char c){return char(std::tolower(c));});
+    static_assert(perf::kEyeRelativeSkyFlag==0x08000000U);
+    Check(shader.find("0x08000000u")!=std::string::npos,"hogwarts.vert knows the sky flag");
 }
 
 void TestOwned(const std::filesystem::path& root){
@@ -261,7 +290,7 @@ void TestOwned(const std::filesystem::path& root){
 
 int main(int argc,char** argv){
     try{
-        TestFrustum();TestChunks();TestEyeRelativeSky();TestTorches();TestRoute();TestRows();TestWiring();
+        TestFrustum();TestChunks();TestEyeRelativeSky();TestTorches();TestRoute();TestRows();TestNothingVisibleIsLost();TestSkyFlagInShader();
         if(argc==2)TestOwned(argv[1]);
         std::cout<<"PERF_BUDGET_TESTS=PASS checks="<<checks<<'\n';
         return 0;

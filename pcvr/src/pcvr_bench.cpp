@@ -8,6 +8,9 @@
 #endif
 #include <windows.h>
 
+#include <algorithm>
+#include <cstdint>
+
 namespace {
 FARPROC DeskExport(const char* name) {
     const HMODULE runtime = GetModuleHandleW(L"hpvr_deskxr.dll");
@@ -16,6 +19,9 @@ FARPROC DeskExport(const char* name) {
 }  // namespace
 
 namespace hpvr::pcvr {
+#ifdef HPVR_DEVELOPER_MAPS
+void AdvanceBenchAudio(std::int64_t nanoseconds);  // aaudio_wasapi.cpp
+#endif
 
 bool PollBenchCommand(std::string* line) {
     using Poll = int (*)(char*, int);
@@ -36,6 +42,16 @@ void ReportBenchState(bool cutscene, bool menu) {
     using Report = void (*)(int, int);
     static const auto report = reinterpret_cast<Report>(reinterpret_cast<void*>(DeskExport("hpvrDeskReportState")));
     if (report) report(cutscene, menu);
+#ifdef HPVR_DEVELOPER_MAPS
+    // Lockstep: sound moves with the runtime's clock, at most by the 50 ms that the game step takes at most.
+    using Clock = long long (*)();
+    static const auto clock = reinterpret_cast<Clock>(reinterpret_cast<void*>(DeskExport("hpvrDeskLockstepTime")));
+    static long long last = 0;
+    if (const long long now = clock ? clock() : 0; now > 0) {
+        if (last > 0) AdvanceBenchAudio(std::min(now - last, 50000000LL));
+        last = now;
+    }
+#endif
 }
 
 void ReportBenchWalk(unsigned finished) {

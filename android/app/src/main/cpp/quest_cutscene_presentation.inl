@@ -10,16 +10,18 @@ bool CutscenePathClear(const std::vector<CollisionTriangle>& triangles,const std
     if(!std::isfinite(length))return false;
     if(length<=slack||length<1e-3F)return true;
     const auto direction=ScaleVector(to,1.0F/length);const float reach=length-slack;
-    for(const auto& t:triangles){
+    bool clear=true;
+    collision::AlongRay(triangles,eye,direction,reach,[&](std::size_t,const CollisionTriangle& t){
         const auto e1=SubtractVector(t.vertices[1],t.vertices[0]),e2=SubtractVector(t.vertices[2],t.vertices[0]);
         const auto p=CrossVector(direction,e2);const float det=DotVector(e1,p);
-        if(std::abs(det)<1e-7F)continue;
-        const auto s=SubtractVector(eye,t.vertices[0]);const float u=DotVector(s,p)/det;if(u<0||u>1)continue;
-        const auto q=CrossVector(s,e1);const float v=DotVector(direction,q)/det;if(v<0||u+v>1)continue;
+        if(std::abs(det)<1e-7F)return reach;
+        const auto s=SubtractVector(eye,t.vertices[0]);const float u=DotVector(s,p)/det;if(u<0||u>1)return reach;
+        const auto q=CrossVector(s,e1);const float v=DotVector(direction,q)/det;if(v<0||u+v>1)return reach;
         const float distance=DotVector(e2,q)/det;
-        if(distance>.05F&&distance<reach)return false;
-    }
-    return true;
+        clear=!(distance>.05F&&distance<reach);
+        return clear?reach:-1.F;
+    });
+    return clear;
 }
 // Retail keeps the camera in its cut state until a Release line: a scene that
 // follows one without a Release starts on the authored camera already.

@@ -1,5 +1,6 @@
 #define HPVR_QUEST_CPU_ONLY
 #include "../../../android/app/src/main/cpp/quest_scene.cpp"
+#include "../tests/vr_menu_test_steps.h"
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -18,17 +19,16 @@ int main(int argc,char** argv){try{
     loaded=ReadVrSettings(dir);Check(loaded.generation==7&&loaded.relaxed_lesson,"corrupt new bank falls back to old format and current missing-field defaults");
     loaded.relaxed_lesson=false; // Test the explicit original-to-relaxed toggle, independent of defaults.
     QuestFrontEnd f;f.saves=dir/"SaveGames";f.vr=loaded;f.BeginGame();
-    f.ToggleVrMenu();f.Input(0,false,false);f.selection=3;f.Input(0,true,false);
+    f.ToggleVrMenu();vrmenu_test::SelectRow(f,vrmenu::Row::LessonDifficulty);vrmenu_test::A(f);
     Check(f.vr.relaxed_lesson&&!f.PausesWorld(),"difficulty selection keeps world live");
-    const auto relaxed_key=f.DrawKey();f.Input(0,false,false);f.Input(0,true,false);
-    Check(!f.vr.relaxed_lesson&&f.DrawKey()!=relaxed_key,"original selection has its own geometry key");
-    f.selection=kVrMenuRowCount-1;f.Input(0,false,false);Check(f.Input(0,true,false)==FrontAction::Resume&&!f.Visible(),"last row closes settings");
+    vrmenu_test::A(f);Check(!f.vr.relaxed_lesson&&f.VrView().rows[f.selection].value=="ORIGINAL","original selection is shown");
+    vrmenu_test::SelectRow(f,vrmenu::Row::Close);Check(vrmenu_test::A(f)==FrontAction::Resume&&!f.Visible(),"last row closes settings");
     f.ShowNotice(false);Check(f.FloatingPanel()&&f.WorldVisible()&&f.PausesWorld(),"welcome stays in world and holds quest until read");
     Check(f.Input(0,true,false)==FrontAction::None&&f.DemoNotice(),"held trigger cannot skip notice");
     f.Input(0,false,false);f.Input(0,false,true);
     Check(!f.Visible()&&ReadVrSettings(dir).welcome_seen,"welcome dismissal persists once across slots");
     f.ShowNotice(true);Check(f.screen==FrontScreen::ReleaseEnd&&f.WorldVisible(),"end panel available even after welcome seen");
-    for(auto screen:{FrontScreen::Vr,FrontScreen::Welcome,FrontScreen::ReleaseEnd}){
+    for(auto screen:{FrontScreen::Welcome,FrontScreen::ReleaseEnd}){
         f.screen=screen;f.selection=0;
         for(const auto& q:f.Quads())Check(q.x>=0&&q.y>=0&&q.x+q.w<=640.01F&&q.y+q.h<=480.01F,"panel content stays within window");
     }

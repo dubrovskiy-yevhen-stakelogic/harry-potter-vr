@@ -654,8 +654,9 @@ aaudio_data_callback_result_t QuestAudio::DataCallback(
     if (user_data == nullptr || audio_data == nullptr || frame_count < 0) {
         return AAUDIO_CALLBACK_RESULT_STOP;
     }
-    return static_cast<QuestAudio*>(user_data)->Render(
+    const auto result = static_cast<QuestAudio*>(user_data)->Render(
         static_cast<std::int16_t*>(audio_data), frame_count);
+    return result;
 }
 
 aaudio_data_callback_result_t QuestAudio::Render(

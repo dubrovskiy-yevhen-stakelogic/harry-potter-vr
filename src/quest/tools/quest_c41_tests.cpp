@@ -1,5 +1,6 @@
 #define HPVR_QUEST_CPU_ONLY
 #include "../../../android/app/src/main/cpp/quest_scene.cpp"
+#include "../tests/vr_menu_test_steps.h"
 #include <iostream>
 #include <stdexcept>
 #include <chrono>
@@ -16,14 +17,11 @@ int main(int argc,char** argv){try{
     Check41(loaded.casting_mode==CastingMode::Gesture&&!loaded.voice_cast&&loaded.refresh_rate==120,"VR5 settings round trip");
     settings.refresh_rate=75;Check41(!WriteVrSettings(temporary,settings),"reject invalid refresh rate");
     QuestFrontEnd front;front.saves=temporary/"saves";front.refresh_rates={0,72,90,120};
-    front.screen=FrontScreen::Vr;front.paused=FrontScreen::Game;front.selection=5;
-    front.Input(0,false,false);front.Input(0,true,false);
-    Check41(front.vr.casting_mode==CastingMode::VisibleGesture,"visible gesture option");
-    front.Input(0,false,false);front.Input(0,true,false);
-    Check41(front.vr.casting_mode==CastingMode::Gesture,"gesture option");
-    front.Input(0,false,false);front.Input(0,true,false);
-    Check41(front.vr.casting_mode==CastingMode::Classic&&!front.vr.voice_cast,"classic option and independent voice default");
-    front.selection=6;front.Input(0,false,false);front.Input(0,true,false);
+    vrmenu_test::SelectRow(front,vrmenu::Row::Casting);
+    vrmenu_test::A(front);Check41(front.vr.casting_mode==CastingMode::VisibleGesture,"visible gesture option");
+    vrmenu_test::A(front);Check41(front.vr.casting_mode==CastingMode::Gesture,"gesture option");
+    vrmenu_test::A(front);Check41(front.vr.casting_mode==CastingMode::Classic&&!front.vr.voice_cast,"classic option and independent voice default");
+    vrmenu_test::SelectRow(front,vrmenu::Row::RefreshRate);vrmenu_test::Next(front);
     Check41(front.vr.refresh_rate==120,"cycle supported refresh modes");
     front.screen=FrontScreen::Main;front.selection=4;front.level_ui.unlocks.unlock_all=true; // Locks: quest_level_select_tests.
     front.Input(0,false,false);front.Input(0,true,false);Check41(front.screen==FrontScreen::Levels,"level menu");

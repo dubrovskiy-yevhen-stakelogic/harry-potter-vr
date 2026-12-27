@@ -100,6 +100,14 @@ struct Pass {
     return flags;
 }
 
+// Same test as Build's `sky` range: such maps draw the sky room before the world only.
+template <class Vertex>
+[[nodiscard]] bool HasSkySheets(std::span<const Vertex> world) {
+    for (std::size_t i = 0; i + 2 < world.size(); i += 3)
+        if ((world[i].polygon_flags & kSky) != 0U && BlendOf(world[i].polygon_flags) == Blend::translucent) return true;
+    return false;
+}
+
 template <class Vertex, class Door>
 [[nodiscard]] Pass<Vertex> Build(std::span<const Vertex> vertices, std::uint32_t world_count, std::span<const Door> doors) {
     Pass<Vertex> pass;

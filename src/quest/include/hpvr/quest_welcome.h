@@ -15,7 +15,7 @@ inline bool BuildActorEye(const std::array<float,3>& feet,float yaw,float height
 }
 // What EXIT in the main menu tells the player: the headset's own menu closes the game.
 #if defined(HPVR_PCVR)
-inline constexpr const char* kCloseAppHelp="USE THE VR MENU TO CLOSE THE GAME";
+inline constexpr const char* kCloseAppHelp="USE THE HEADSET MENU TO CLOSE THE GAME";
 #else
 inline constexpr const char* kCloseAppHelp="USE THE QUEST MENU TO CLOSE THE APP";
 #endif

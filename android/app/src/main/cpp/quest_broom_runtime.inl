@@ -5,7 +5,7 @@ bool BroomCapsuleBlocked(const std::vector<CollisionTriangle>& triangles,
     const float radius=kPlayerCapsuleRadiusMeters-kGroundContactEpsilonMeters;
     const float half=kPlayerCapsuleHalfHeightMeters-kPlayerCapsuleRadiusMeters;
     const unsigned samples=std::max(1U,static_cast<unsigned>(std::ceil(2*half/radius)));
-    for(const auto& triangle:triangles){
+    for(const auto& triangle:collision::NearCapsule(triangles,center,radius)){
         if(center[0]+radius<triangle.minimum[0]||center[0]-radius>triangle.maximum[0]||
            center[1]+kPlayerCapsuleHalfHeightMeters<triangle.minimum[1]||
            center[1]-kPlayerCapsuleHalfHeightMeters>triangle.maximum[1]||

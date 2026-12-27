@@ -51,7 +51,7 @@ void QuestScene::RefreshSubtitlePanel(){
     if(!s.subtitle_panel.Visible()||glyph==s.front_draws.end()||!glyph->second.count)return;
     // World-locked: each new line stays where the HUD frame was when it appeared.
     if(s.subtitle_panel.shown!=s.subtitle_shown){s.subtitle_shown=s.subtitle_panel.shown;s.subtitle_world_transform=s.hud_transform;}
-    const auto base=s.vertices[glyph->second.first].texture_layer-s.frontend.assets.font;
+    const auto base=s.vertices[glyph->second.first+s.meshes.front_shift].texture_layer-s.frontend.assets.font;
     auto* out=static_cast<GpuVertex*>(s.subtitle_mapped);
     for(const auto& q:subtitles::PanelQuads(s.subtitle_panel,s.frontend.assets.font,s.frontend.assets.white)){
         if(s.subtitle_count+6>subtitles::kVertexCapacity)break;

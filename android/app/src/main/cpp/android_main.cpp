@@ -371,6 +371,7 @@ HPVR_LOGI("[hpvr.quest.host] status=ENTER abi=arm64-v8a gate=C38 loading=WARNER_
         return;
     }
 
+    bool leaving = false;
     while (!host.lifecycle.snapshot().destroy_requested &&
            app->destroyRequested == 0) {
         android_poll_source* source = nullptr;
@@ -395,6 +396,7 @@ HPVR_LOGI("[hpvr.quest.host] status=ENTER abi=arm64-v8a gate=C38 loading=WARNER_
         if (xr_exit_requested) {
             HPVR_LOGI("[hpvr.quest.host] status=XR_EXIT_REQUESTED");
             ANativeActivity_finish(app->activity);
+            leaving = true;
             break;
         }
         if (host.stereo_smoke.IsRunning() &&
@@ -407,4 +409,12 @@ HPVR_LOGI("[hpvr.quest.host] status=ENTER abi=arm64-v8a gate=C38 loading=WARNER_
 
     DestroyOpenXr(host);
     HPVR_LOGI("[hpvr.quest.host] status=EXIT");
+    // The activity waits for an answer to its pause, stop and destroy events: without it the system reports a frozen app.
+    app->onAppCmd = nullptr;
+    while (leaving && app->destroyRequested == 0) {
+        android_poll_source* source = nullptr;
+        const int result = ALooper_pollOnce(-1, nullptr, nullptr, reinterpret_cast<void**>(&source));
+        if (result >= 0 && source != nullptr) source->process(app, source);
+        else if (result == ALOOPER_POLL_ERROR) break;
+    }
 }

@@ -1,5 +1,6 @@
 #define HPVR_QUEST_CPU_ONLY
 #include "../../../android/app/src/main/cpp/quest_scene.cpp"
+#include "../tests/vr_menu_test_steps.h"
 #include <chrono>
 #include <iostream>
 using namespace hpvr::quest;
@@ -21,11 +22,12 @@ int main(int argc,char** argv){try{
     QuestFrontEnd front;front.saves=dir/"SaveGames";front.screen=FrontScreen::Game;front.progress.quest_stage=10;
     const int initial_ssr=front.vr.ssr;
     front.ToggleVrMenu();Check(front.Visible()&&front.screen==FrontScreen::Vr,"VR menu pauses gameplay");
-    front.Input(0,false,false,0);front.Input(0,false,false,1);Check(front.vr.render_scale==105,"scale increases once");
-    front.Input(0,false,false,1);Check(front.vr.render_scale==105,"held stick never repeats");
-    front.Input(0,false,false,0);front.Input(-1,false,false,0);front.Input(0,false,false,0);
-    front.Input(0,false,false,-1);Check(front.vr.ssr==initial_ssr-5&&front.vr.render_scale==105,"SSR decreases one step independently of render scale");
-    front.Input(0,false,true);Check(front.screen==FrontScreen::Game&&front.progress.quest_stage==10,"close restores game without save mutation");
+    vrmenu_test::SelectRow(front,vrmenu::Row::RenderScale);
+    vrmenu_test::Next(front);Check(front.vr.render_scale==105,"scale increases once");
+    front.VrInput({.right_trigger=1});Check(front.vr.render_scale==105,"held trigger never repeats");
+    vrmenu_test::SelectRow(front,vrmenu::Row::FloorReflections);
+    vrmenu_test::Previous(front);Check(front.vr.ssr==initial_ssr-5&&front.vr.render_scale==105,"SSR decreases one step independently of render scale");
+    vrmenu_test::B(front);vrmenu_test::B(front);Check(front.screen==FrontScreen::Game&&front.progress.quest_stage==10,"close restores game without save mutation");
     Check(!std::filesystem::exists(front.saves),"graphics settings do not create save slot");
     Check(VrRenderExtent(2000,50,2500)==1000&&VrRenderExtent(2000,125,2400)==2400,"bounded live extent");
     Check(IsReflectiveWoodFloor("woodredfloor_3",1)&&!IsReflectiveWoodFloor("woodredfloor_3",0)&&!IsReflectiveWoodFloor("rug_01_b",1),"material and plane gating");

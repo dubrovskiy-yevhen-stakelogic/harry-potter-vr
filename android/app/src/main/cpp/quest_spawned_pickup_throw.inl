@@ -97,8 +97,8 @@ inline bool SimulateRetailThrow(const std::vector<CollisionTriangle>& collision,
         if(t.minimum[1]>start[1]+1.0F+radius||t.maximum[1]<start[1]-40.0F)return;
         near.push_back(&t);
     };
-    for(std::size_t i=0;i<bsp;++i)consider(collision[i]);
-    for(std::size_t i=movers_first;i<collision.size();++i)consider(collision[i]);
+    for(const auto& t:collision::NearCapsule(collision,start,reach))
+        if(const auto i=static_cast<std::size_t>(&t-collision.data());i<bsp||i>=movers_first)consider(t);
     // UE1 Spawn fits a bCollideWorld actor's cylinder in the level: a pickup whose extent reaches into the floor
     // under its Location (WCGriffindor's SpawnThingy0 on map 5 is 17 uu over the floor, the card is 30 uu) starts
     // on top of that floor.

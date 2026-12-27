@@ -39,7 +39,7 @@ inline void DropPawnShadows(PawnShadows& r,world_fx::World& world,const std::vec
     if(r.bodies.empty())return;
     const auto& probe=r.bodies[r.next++%r.bodies.size()];
     float floor=probe.position[1]-pawn_fx::kShadowDropMeters;const float lowest=floor;
-    for(const auto& t:triangles){
+    for(const auto& t:collision::NearPoint(triangles,probe.position[0],probe.position[2])){
         const float x=probe.position[0],z=probe.position[2];float height=0;
         if(x<t.minimum[0]||x>t.maximum[0]||z<t.minimum[2]||z>t.maximum[2]||t.minimum[1]>probe.position[1]||t.maximum[1]<=floor||
            std::abs(t.normal[1])<.35F)continue;

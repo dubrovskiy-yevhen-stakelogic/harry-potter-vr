@@ -140,17 +140,19 @@ void DestroyParticleFxGpu(ParticleFxGpu& gpu, VkDevice device) {
 // RecordSpellDraw: builds the frame's billboards from the shared head pose
 // (`effect_view` column-major: column 0 right, 1 up, 3 position), so both eyes
 // record identical vertices, then draws one call per (blend, layer) batch.
-// Leaves the scene's particle pipeline bound with `restore_buffer` at binding 0.
+// Leaves the scene's particle pipeline bound with `restore_buffer` at binding 0. With `repeat` the vertices go there
+// instead: the first eye has uploaded the same ones.
 void RecordParticleFx(ParticleFxGpu& gpu, VkCommandBuffer command_buffer, const world_fx::World& world,
     const std::array<float, 16>& effect_view, const std::array<float, 16>& view_projection,
-    VkPipelineLayout layout, VkPipeline restore_pipeline, VkBuffer restore_buffer) {
+    VkPipelineLayout layout, VkPipeline restore_pipeline, VkBuffer restore_buffer,
+    ParticleGpuVertex* repeat) {
     if (!world.draw_enabled || !gpu.ready()) return;
     particle_render::Camera camera;
     camera.right = {effect_view[0], effect_view[1], effect_view[2]};
     camera.up = {effect_view[4], effect_view[5], effect_view[6]};
     camera.head = {effect_view[12], effect_view[13], effect_view[14]};
     gpu.last = particle_render::BuildDrawList(world, gpu.atlas, camera, gpu.budget,
-        static_cast<particle_render::Vertex*>(gpu.mapped), gpu.vertex_capacity, gpu.batches.data(), gpu.batches.size());
+        static_cast<particle_render::Vertex*>(repeat ? static_cast<void*>(repeat) : gpu.mapped), gpu.vertex_capacity, gpu.batches.data(), gpu.batches.size());
     if ((++gpu.frames % 1800U) == 1U)
         HPVR_LOGI("[hpvr.quest.particles] emitters=%zu/%zu culled=%zu over_budget=%zu particles=%zu batches=%zu",
             gpu.last.emitters_drawn, gpu.last.emitters_considered, gpu.last.emitters_culled,

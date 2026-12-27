@@ -67,8 +67,8 @@ inline bool InsideMover(const std::vector<CollisionTriangle>& posed,const std::a
 // touches beside the lift. `floor`: the highest one the step of `drop` metres would take his feet through.
 inline bool FixedFloorInDrop(const std::vector<CollisionTriangle>& collision,std::size_t fixed,const std::array<float,3>& foot,float drop,float* floor){
     float best=-std::numeric_limits<float>::infinity();
-    for(std::size_t i=0;i<std::min(fixed,collision.size());++i){
-        const auto& t=collision[i];float height;
+    for(const auto& t:collision::NearPoint(collision,foot[0],foot[2])){float height;
+        if(static_cast<std::size_t>(&t-collision.data())>=fixed)break;
         if(t.normal[1]<kWalkableNormalY||foot[0]<t.minimum[0]||foot[0]>t.maximum[0]||foot[2]<t.minimum[2]||foot[2]>t.maximum[2]||
            t.maximum[1]<foot[1]-drop||t.minimum[1]>foot[1]+.06F)continue;
         if(CollisionTriangleHeightAtXZ(t,foot[0],foot[2],&height)&&height>foot[1]-drop&&height<=foot[1]+.06F)best=std::max(best,height);

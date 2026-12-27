@@ -13,7 +13,7 @@ std::array<float,3> MoveChallengeGnome(const std::vector<CollisionTriangle>& tri
         constexpr float radius=gnome::kCollisionRadiusMeters;
         constexpr float step_height=.35F;
         float floor=-std::numeric_limits<float>::infinity();
-        for(const auto& triangle:triangles){
+        for(const auto& triangle:collision::NearPoint(triangles,candidate[0],candidate[2])){
             if(std::abs(triangle.normal[1])<kWalkableNormalY)continue;
             float height=0;
             if(CollisionTriangleHeightAtXZ(triangle,candidate[0],candidate[2],&height)&&
@@ -22,7 +22,7 @@ std::array<float,3> MoveChallengeGnome(const std::vector<CollisionTriangle>& tri
         if(!std::isfinite(floor))return false;
         // The sphere meets a tread before its centre crosses the riser.
         // Follow that support envelope over shallow tracks; retain real pits.
-        for(const auto& triangle:triangles){
+        for(const auto& triangle:collision::NearCapsule(triangles,candidate,radius)){
             if(std::abs(triangle.normal[1])<kWalkableNormalY||
                triangle.maximum[1]>position[1]+step_height||triangle.maximum[1]<floor)continue;
             const auto nearest=ClosestPointOnTriangle({candidate[0],triangle.maximum[1],candidate[2]},triangle);
@@ -32,7 +32,7 @@ std::array<float,3> MoveChallengeGnome(const std::vector<CollisionTriangle>& tri
         }
         candidate[1]=floor;auto center=candidate;center[1]+=gnome::kCollisionHalfHeightMeters;
         constexpr float contact=radius-kGroundContactEpsilonMeters;
-        for(const auto& triangle:triangles){
+        for(const auto& triangle:collision::NearCapsule(triangles,center,radius)){
             const bool walkable=std::abs(triangle.normal[1])>=kWalkableNormalY;
             if((walkable&&triangle.maximum[1]<=center[1])||
                center[0]+radius<triangle.minimum[0]||center[0]-radius>triangle.maximum[0]||

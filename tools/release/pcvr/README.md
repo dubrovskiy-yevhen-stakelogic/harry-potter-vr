@@ -53,23 +53,27 @@ The second one also holds your saves.
 | Turn (snap or smooth, selected in VR settings) | Right stick left / right |
 | Jump | A |
 | Aim, cast, draw a gesture or confirm | Right trigger |
-| Game pause / back | B |
-| **VR menu** (also during cutscenes) | Hold **both grips** and press **B** — or both grips + left Menu where the runtime does not reserve it |
-| Select VR menu item | Left stick up / down |
-| Adjust value | Left stick left / right |
+| Game pause / back | B, or a short press of left Menu |
+| **VR menu** (also during cutscenes) | **Hold left Menu** for one second — or hold **both grips** and press **B** |
+| Move in the VR menu | Either stick up / down |
+| Change a value | Right trigger next, left trigger previous; A next, and round to the first |
+| Open a page, start an action | A or right trigger |
+| Previous / next page of settings | X / Y |
+| Back / close the VR menu | B / hold Menu again, or tap it |
 
-SteamVR reserves the left Menu button for its dashboard, so use
-**both grips + B** for the VR menu on PC.
+SteamVR may keep the left Menu button for its dashboard. If holding it does
+nothing, use **both grips + B**.
 
 Valve Index, Windows Mixed Reality and HTC Vive controllers get suggested
 bindings with the same layout (Index: left B is the menu button; Vive:
-trackpads replace the sticks). These bindings have not been tested;
+trackpads replace the sticks). Index, WMR and Vive have no X and Y: open the
+pages of the VR menu from its list. These bindings have not been tested;
 any controller can be rebound in SteamVR.
 
 ## Settings, saves and logs
 
-The VR menu offers the same settings as on Quest: render scale, SSR
-reflections, casting mode (CLASSIC / VISIBLE GESTURE / GESTURE), offline
+The VR menu offers the same settings as on Quest: render scale, wood
+floor reflections (SSR), casting mode (CLASSIC / VISIBLE GESTURE / GESTURE), offline
 voice casting, turning, cutscene camera and refresh rate (where the runtime
 supports changing it; otherwise set it in your PC VR software). GPU boost
 applies only to standalone headsets.

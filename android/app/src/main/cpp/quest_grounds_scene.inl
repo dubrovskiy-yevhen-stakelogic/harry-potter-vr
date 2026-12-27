@@ -441,6 +441,12 @@ void GatherWalkerCollision(const GroundsRuntime& s,const std::vector<CharacterDr
         boxes.push_back({i,{p[0]-side,p[1]-3.0F,p[2]-side},{p[0]+side,p[1]+up,p[2]+side}});
     }
     if(boxes.empty())return;
+    if(collision::GridOf(collision)){
+        for(const auto& b:boxes)for(const auto& t:collision::Near(collision,b.low[0],b.high[0],b.low[2],b.high[2]))
+            if(t.maximum[0]>=b.low[0]&&t.minimum[0]<=b.high[0]&&t.maximum[2]>=b.low[2]&&t.minimum[2]<=b.high[2]&&
+               t.maximum[1]>=b.low[1]&&t.minimum[1]<=b.high[1])near[b.walker].push_back(t);
+        return;
+    }
     for(const auto& t:collision)for(const auto& b:boxes)
         if(t.maximum[0]>=b.low[0]&&t.minimum[0]<=b.high[0]&&t.maximum[2]>=b.low[2]&&t.minimum[2]<=b.high[2]&&
            t.maximum[1]>=b.low[1]&&t.minimum[1]<=b.high[1])near[b.walker].push_back(t);

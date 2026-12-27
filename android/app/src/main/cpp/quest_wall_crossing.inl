@@ -10,7 +10,7 @@ inline const CollisionTriangle* WallCrossed(const std::vector<CollisionTriangle>
     const std::array<float,3> lo{std::min(a[0],b[0]),std::min(a[1],b[1]),std::min(a[2],b[2])};
     const std::array<float,3> hi{std::max(a[0],b[0]),std::max(a[1],b[1]),std::max(a[2],b[2])};
     if(lo==hi)return nullptr;
-    for(const auto& t:triangles){
+    for(const auto& t:collision::Near(triangles,lo[0],hi[0],lo[2],hi[2])){
         if(std::abs(t.normal[1])>=kWalkableNormalY)continue;
         if(hi[0]<t.minimum[0]||lo[0]>t.maximum[0]||hi[1]<t.minimum[1]||lo[1]>t.maximum[1]||hi[2]<t.minimum[2]||lo[2]>t.maximum[2])continue;
         const float da=DotVector(SubtractVector(a,t.vertices[0]),t.normal),db=DotVector(SubtractVector(b,t.vertices[0]),t.normal);
@@ -47,7 +47,7 @@ inline bool FootThroughFloor(const std::vector<CollisionTriangle>& triangles,con
     const std::array<float,3> a{from[0],from[1]-kPlayerCapsuleHalfHeightMeters,from[2]},b{to[0],to[1]-kPlayerCapsuleHalfHeightMeters,to[2]};
     if(b[1]>=a[1])return false;
     bool found=false;float best=-std::numeric_limits<float>::infinity();
-    for(const auto& t:triangles){
+    for(const auto& t:collision::Near(triangles,std::min(a[0],b[0]),std::max(a[0],b[0]),std::min(a[2],b[2]),std::max(a[2],b[2]))){
         if(t.normal[1]<kWalkableNormalY)continue;
         if(std::max(a[0],b[0])<t.minimum[0]||std::min(a[0],b[0])>t.maximum[0]||std::max(a[2],b[2])<t.minimum[2]||std::min(a[2],b[2])>t.maximum[2]||
            b[1]>t.maximum[1]||a[1]<t.minimum[1])continue;

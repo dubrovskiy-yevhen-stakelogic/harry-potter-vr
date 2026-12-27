@@ -21,7 +21,7 @@ inline bool DeepestContact(const std::vector<CollisionTriangle>& triangles,const
     const float segment_half=kPlayerCapsuleHalfHeightMeters-kPlayerCapsuleRadiusMeters;
     const float contact_radius=kPlayerCapsuleRadiusMeters-kGroundContactEpsilonMeters;
     float nearest=std::numeric_limits<float>::infinity();
-    for(const auto& t:triangles){
+    for(const auto& t:collision::NearCapsule(triangles,center,kPlayerCapsuleRadiusMeters)){
         const bool walkable=std::abs(t.normal[1])>=kWalkableNormalY;
         if((walkable&&t.maximum[1]<=center[1])||center[0]+kPlayerCapsuleRadiusMeters<t.minimum[0]||center[0]-kPlayerCapsuleRadiusMeters>t.maximum[0]||
            center[1]+kPlayerCapsuleHalfHeightMeters<t.minimum[1]||center[1]-kPlayerCapsuleHalfHeightMeters>t.maximum[1]||

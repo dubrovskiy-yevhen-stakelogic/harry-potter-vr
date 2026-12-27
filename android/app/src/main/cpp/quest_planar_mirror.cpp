@@ -55,6 +55,8 @@ bool PlanarMirrorTarget::Create(VkPhysicalDevice physical,VkDevice device,unsign
             VkFramebufferCreateInfo frame{};frame.sType=VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;frame.renderPass=pass_;frame.attachmentCount=2;frame.pAttachments=attachments.data();frame.width=width_;frame.height=height_;frame.layers=1;
             if(vkCreateFramebuffer(device,&frame,nullptr,&framebuffers_[layer])!=VK_SUCCESS)return false;
         }
+        vkGetRenderAreaGranularity(device,pass_,&granularity_);
+        granularity_={std::max(1U,granularity_.width),std::max(1U,granularity_.height)};
         VkSamplerCreateInfo sampler{};sampler.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;sampler.magFilter=sampler.minFilter=VK_FILTER_LINEAR;
         sampler.addressModeU=sampler.addressModeV=sampler.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         return vkCreateSampler(device,&sampler,nullptr,&sampler_)==VK_SUCCESS;
@@ -67,10 +69,17 @@ void PlanarMirrorTarget::Bind(VkDescriptorSet set) const {
     write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&image;
     vkUpdateDescriptorSets(device_,1,&write,0,nullptr);
 }
-void PlanarMirrorTarget::Begin(VkCommandBuffer command,unsigned layer) const {
+void PlanarMirrorTarget::Begin(VkCommandBuffer command,unsigned layer,const VkRect2D* area) const {
     std::array<VkClearValue,2> clear{};clear[0].color={{.02F,.02F,.025F,1}};clear[1].depthStencil={1,0};
     VkRenderPassBeginInfo begin{};begin.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;begin.renderPass=pass_;begin.framebuffer=framebuffers_.at(layer);
-    begin.renderArea.extent={width_,height_};begin.clearValueCount=2;begin.pClearValues=clear.data();
+    begin.renderArea.extent={width_,height_};
+    if(area){  // whole tiles, or the partial ones are loaded first
+        const unsigned x=unsigned(area->offset.x)/granularity_.width*granularity_.width,y=unsigned(area->offset.y)/granularity_.height*granularity_.height;
+        const auto end=[](unsigned value,unsigned step,unsigned size){return std::min(size,(value+step-1)/step*step);};
+        begin.renderArea={{int(x),int(y)},{end(unsigned(area->offset.x)+area->extent.width,granularity_.width,width_)-x,
+            end(unsigned(area->offset.y)+area->extent.height,granularity_.height,height_)-y}};
+    }
+    begin.clearValueCount=2;begin.pClearValues=clear.data();
     vkCmdBeginRenderPass(command,&begin,VK_SUBPASS_CONTENTS_INLINE);
     written_.at(layer)=true;
 }

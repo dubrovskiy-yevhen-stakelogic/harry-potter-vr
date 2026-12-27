@@ -1,5 +1,6 @@
 #define HPVR_QUEST_CPU_ONLY
 #include "../../../android/app/src/main/cpp/quest_scene.cpp"
+#include "../tests/vr_menu_test_steps.h"
 #include "hpvr/quest_performance.h"
 #include <iostream>
 using namespace hpvr::quest;
@@ -8,19 +9,19 @@ void Require(bool pass,const char* what){if(!pass)throw std::runtime_error(what)
 int main(int argc,char** argv){try{
     QuestFrontEnd front;front.screen=FrontScreen::Game;
     front.ToggleVrMenu();Require(front.Visible()&&front.WorldVisible(),"VR panel preserves world");
-    front.Input(0,false,false);front.selection=2;front.Input(0,true,false);
+    vrmenu_test::SelectRow(front,vrmenu::Row::Debugger);vrmenu_test::A(front);
     Require(front.screen==FrontScreen::Debug&&front.WorldVisible(),"debugger preserves world");
-    front.Input(0,false,false);front.Input(0,false,true);
-    Require(front.screen==FrontScreen::Vr&&front.selection==2,"debug back returns settings");
-    front.Input(0,false,false);front.Input(0,true,false);
-    front.Input(0,false,false);front.Input(0,true,false);
+    vrmenu_test::B(front);
+    Require(front.screen==FrontScreen::Vr&&vrmenu_test::SelectedRow(front)==vrmenu::Row::Debugger,"debug back returns settings");
+    vrmenu_test::A(front);vrmenu_test::A(front);
     Require(front.screen==FrontScreen::Game&&front.debug_pinned&&!front.Visible(),"pin resumes gameplay");
     front.ToggleVrMenu();Require(!front.debug_pinned&&front.screen==FrontScreen::Vr,"chord hides pinned debugger");
     front.ToggleVrMenu();Require(front.screen==FrontScreen::Game,"chord restores game");
     Require(VrRenderExtent(2000,175,5000)==3500&&VrRenderExtent(2000,190,3200)==3200,"175 percent / runtime max");
     Require(std::abs(TimestampMilliseconds(250,10,8,1000000)-16)<.001,"GPU timestamp wrap");
-    Require(PerformanceLines({})[1].find("N/A")!=std::string::npos,"no invented load");
-    std::cout<<"C33_POLICY=PASS floating_panels=YES scale=175 timestamp_wrap=YES unavailable=N/A\n";
+    front.screen=FrontScreen::Debug;const auto shown=front.VrView();
+    Require(shown.big[0]=="-"&&shown.counters.at(0).cpu=="-"&&shown.counters.at(0).gpu=="-","no invented load");
+    std::cout<<"C33_POLICY=PASS floating_panels=YES scale=175 timestamp_wrap=YES unavailable=DASH\n";
     if(argc==1)return 0;
     const std::filesystem::path root(argv[1]),map=root/"Maps/Lev_Tut1.unr";
     hpvr_hp1_player_start_report start{};

@@ -43,15 +43,6 @@
 #include <unistd.h>
 #include <fcntl.h>
 #endif
-// PCVR runtimes may reserve the left Menu button, so the PCVR build also
-// accepts both grips + B (xr_vulkan_smoke.cpp) and says so in its hints.
-#if defined(HPVR_PCVR)
-#define kVrMenuChordHelp "VR MENU - HOLD BOTH GRIPS + B OR MENU"
-#define kVrMenuChordShort "BOTH GRIPS + B"
-#else
-#define kVrMenuChordHelp "VR MENU - HOLD BOTH GRIPS + LEFT MENU"
-#define kVrMenuChordShort "BOTH GRIPS + MENU"
-#endif
 
 namespace hpvr::quest {
 namespace {
@@ -1130,12 +1121,8 @@ void QuestFrontEnd::FinishEndGame(){
     screen=FrontScreen::Main;selection=0;end_game_folio=false;end_game_secret_card=false;credits_time=0;
     confirm_down_=back_down_=stick_down_=horizontal_down_=true;
 }
-void QuestFrontEnd::ToggleVrMenu(){
-    if(VrPanel()){screen=vr_return;selection=vr_return_selection;}
-    else{debug_pinned=false;vr_return=screen;vr_return_selection=selection;screen=FrontScreen::Vr;selection=0;}
-    confirm_down_=true;back_down_=true;stick_down_=true;horizontal_down_=true;
-}
 FrontAction QuestFrontEnd::Input(float move_y,bool confirm,bool back,float move_x){
+    if(VrPanel())return VrInput({.left={move_x,move_y},.a=confirm,.b=back});
     bool press=confirm&&!confirm_down_,cancel=back&&!back_down_;
     confirm_down_=confirm;back_down_=back;
     bool stick=std::abs(move_y)>0.65F;int step=0;
@@ -1160,77 +1147,6 @@ FrontAction QuestFrontEnd::Input(float move_y,bool confirm,bool back,float move_
         if(cancel||press){
             if(screen==FrontScreen::Welcome){vr.welcome_seen=true;vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);}
             BeginGame();return FrontAction::Resume;
-        }
-        horizontal_down_=horizontal;return FrontAction::None;
-    }
-    if(screen==FrontScreen::Debug){
-        if(press&&vr_return==FrontScreen::Game){debug_pinned=true;screen=FrontScreen::Game;selection=vr_return_selection;return FrontAction::Resume;}
-        if(cancel){screen=FrontScreen::Vr;selection=2;}
-        horizontal_down_=horizontal;return FrontAction::None;
-    }
-    if(screen==FrontScreen::Controls){
-        if(cancel){screen=FrontScreen::Vr;selection=kVrControlsRow;}
-        else {
-            int direction=press?1:step;
-            if(horizontal&&!horizontal_down_)direction=move_x>0?1:-1;
-            if(direction)controls_page=(controls_page+kControlsPageCount+direction)%kControlsPageCount;
-        }
-        horizontal_down_=horizontal;return FrontAction::None;
-    }
-    if(screen==FrontScreen::Vr){
-        if(step)selection=(selection+kVrMenuRowCount+step)%kVrMenuRowCount;
-        if(cancel||(press&&selection==kVrMenuRowCount-1)){ToggleVrMenu();return FrontAction::Resume;}
-        if(press&&selection==2){debug_pinned=false;screen=FrontScreen::Debug;selection=0;return FrontAction::None;}
-        if(press&&selection==kVrControlsRow){screen=FrontScreen::Controls;controls_page=0;selection=0;
-            horizontal_down_=horizontal;return FrontAction::None;}
-        if(selection<2&&horizontal&&!horizontal_down_){
-            auto& value=selection==0?vr.render_scale:vr.ssr;
-            value=std::clamp(value+(move_x>0?5:-5),selection==0?50:0,selection==0?175:100);
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
-        }
-        if(selection==3&&(press||(horizontal&&!horizontal_down_))){
-            vr.relaxed_lesson=!vr.relaxed_lesson;
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
-        }
-        if(selection==4&&(press||(horizontal&&!horizontal_down_))){
-            vr.first_person_cutscenes=!vr.first_person_cutscenes;
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
-        }
-        if(selection==5&&(press||(horizontal&&!horizontal_down_))){
-            const int direction=horizontal&&move_x<0?-1:1;
-            vr.casting_mode=static_cast<CastingMode>((static_cast<int>(vr.casting_mode)+3+direction)%3);
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
-        }
-        if(selection==6&&!refresh_rates.empty()&&(press||(horizontal&&!horizontal_down_))){
-            const auto found=std::ranges::find(refresh_rates,vr.refresh_rate);
-            const auto index=found==refresh_rates.end()?0:static_cast<int>(found-refresh_rates.begin());
-            const auto count=static_cast<int>(refresh_rates.size());
-            vr.refresh_rate=refresh_rates[(index+count+(move_x<0?-1:1))%count];
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
-        }
-        if(selection==7&&(press||(horizontal&&!horizontal_down_))){
-            vr.voice_cast=!vr.voice_cast;
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
-        }
-        if(selection==8&&(press||(horizontal&&!horizontal_down_))){
-            vr.voice_hints=!vr.voice_hints;
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
-        }
-        if(selection==kVrGpuBoostRow&&(press||(horizontal&&!horizontal_down_))){
-            vr.gpu_boost=!vr.gpu_boost;
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
-        }
-        if(selection==kVrTurningRow&&(press||(horizontal&&!horizontal_down_))){
-            vr.turning_mode=vr.turning_mode==TurningMode::Snap?TurningMode::Smooth:TurningMode::Snap;
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
-        }
-        if(selection==kVrSubtitlesRow&&(press||(horizontal&&!horizontal_down_))){
-            vr.subtitles=subtitles::NextSetting(vr.subtitles,horizontal&&move_x<0?-1:1);
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
-        }
-        if(selection==kVrTurnSpeedRow&&(press||(horizontal&&!horizontal_down_))){
-            vr.smooth_turn_speed=std::clamp(vr.smooth_turn_speed+(horizontal&&move_x<0?-30:30),30,180);
-            vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
         }
         horizontal_down_=horizontal;return FrontAction::None;
     }
@@ -1347,7 +1263,6 @@ std::string QuestFrontEnd::DrawKey()const{
     if(screen==FrontScreen::Levels||screen==FrontScreen::LevelSummary)return levels::LevelScreensDrawKey(*this);
     std::string s=std::to_string(static_cast<int>(screen));
     if(screen==FrontScreen::Story)return s+"_"+std::to_string(page);
-    if(screen==FrontScreen::Controls)return s+"_"+std::to_string(controls_page);
     s+="_"+std::to_string(selection);
     if(screen==FrontScreen::Cards)s+="_"+std::to_string(card_page)+(end_game_folio?end_game_secret_card?"es":"e":"");
     if(screen==FrontScreen::Credits)s+="_"+std::to_string(static_cast<long>(credits_time*30)); // one key per scrolled pixel
@@ -1357,8 +1272,6 @@ std::string QuestFrontEnd::DrawKey()const{
     if(screen==FrontScreen::Pause)s+=(paused==FrontScreen::Story?std::string("S"):std::string("G"))+
         std::to_string(assets.map_id!=kIntroductionMapId?0U:progress.quest_stage);
     if(screen==FrontScreen::Stub)s+=message.starts_with("SAVE FAILED")?"F":message.starts_with("USE")?"E":"N";
-    if(screen==FrontScreen::Vr){s+=vr_save_failed?"F":"S";s+=vr.relaxed_lesson?"R":"O";s+=vr.first_person_cutscenes?"H":"T";s+=std::to_string(static_cast<int>(vr.casting_mode));s+=vr.voice_cast?"V":"N";s+=vr.voice_hints?"H":"Q";}
-    if(screen==FrontScreen::Debug&&debug_pinned)s+="_pinned";
     return s;
 }
 std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
@@ -1393,6 +1306,7 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
         if(!line.empty())text(line,66,y,2,0x203040);
         text("TRIGGER OR B: CONTINUE",140,410,2,0x203040);return out;
     }
+    if(VrPanel())return out; // drawn by quest_vr_panel.cpp
     if(FloatingPanel()){
         tile(0,0,640,480,assets.white,0x140a05);
         tile(14,14,612,452,assets.white,0x26160a);
@@ -1419,76 +1333,6 @@ std::vector<FrontQuad> QuestFrontEnd::Quads(bool include_report_values)const{
             text("CONTINUE",62,354,2,0xffffff);
             text("TRIGGER OR B: CONTINUE",64,446,1.8F,0xd2beaa);
             return out;
-        }
-        if(screen==FrontScreen::Controls){
-            text("CONTROLS",272,78,2,0xffe164);
-            const unsigned help_page=std::min(controls_page,kControlsPageCount-1);
-            const std::array<std::string,kControlsPageCount> titles{"BASICS","CLASSIC CASTING","GESTURE CASTING","VOICE CASTING","BROOM FLIGHT","CHARMS"};
-            text(titles[help_page],320-float(titles[help_page].size())*6,111,2,0xc7eaff);
-            const std::array<std::array<const char*,8>,kControlsPageCount> pages{{
-                {{"MOVE - LEFT STICK","TURN - RIGHT STICK; SNAP / SMOOTH IN VR MENU","JUMP - A",
-                  "SPRINT - CLICK LEFT STICK WHILE MOVING","PAUSE / BACK - B",
-                  kVrMenuChordHelp,"RECENTER - CLICK BOTH STICKS TOGETHER",
-                  "RELEASE BOTH STICKS BEFORE RECENTERING AGAIN"}},
-                {{"SELECT CLASSIC IN VR SETTINGS.","HOLD THE RIGHT TRIGGER TO AIM.",
-                  "POINT AT AN OBJECT'S FLIPENDO SYMBOL.","THE FLIPENDO SYMBOL LIGHTS UP.",
-                  "RELEASE THE TRIGGER TO CAST FLIPENDO.","NO GESTURE IS NEEDED IN CLASSIC GAMEPLAY.",
-                  "FLIPENDO IS CHOSEN FOR ELIGIBLE OBJECTS.","LESSON GESTURES ARE STILL REQUIRED."}},
-                {{"SELECT VISIBLE GESTURE OR GESTURE.","HOLD THE RIGHT TRIGGER.",
-                  "AIM AT A FLIPENDO SYMBOL TO LOCK ON.","DRAW THE FLIPENDO GESTURE, THEN RELEASE.",
-                  "VISIBLE GESTURE SHOWS YOUR DRAWN LINE.","GESTURE HIDES THE LINE - SAME CONTROLS.",
-                  "IN GAMEPLAY, ROTATION IS FLEXIBLE.","IN LESSONS, FOLLOW THE SHOWN PATTERN."}},
-                {{"TURN ON VOICE CAST IN VR SETTINGS.","HOLD THE RIGHT TRIGGER.",
-                  "AIM AT A SPELL SYMBOL TO LOCK ON.","SAY ITS SPELL: FLIPENDO, ALOHOMORA,",
-                  "WINGARDIUM LEVIOSA, INCENDIO OR LUMOS.","KEEP HOLDING AND PAUSE TO CAST AGAIN.",
-                  "EXPERIMENTAL - ONLY TESTED BY THE AUTHOR.","MAY NOT RECOGNIZE EVERY VOICE OR ACCENT."}},
-                {{"LEFT STICK - FLY FORWARD / BACK / SIDEWAYS.","RIGHT STICK LEFT / RIGHT - TURN.",
-                  "RIGHT STICK UP / DOWN - ASCEND / DESCEND.","RELEASE THE LEFT STICK TO BRAKE.",
-                  "FLY THROUGH THE ACTIVE HOOPS IN ORDER.","LOOK AROUND FREELY WITH YOUR HEAD.",
-                  "RECENTER - CLICK BOTH STICKS TOGETHER.","VR SETTINGS AND CONTROLS REMAIN AVAILABLE."}},
-                {{"COMPLETE THE LESSON TO LEARN EACH CHARM.","HOLD RIGHT TRIGGER AND AIM AT THE SYMBOL.",
-                  "LOCKS USE ALOHOMORA; BLOCKS USE WINGARDIUM.","CLASSIC: RELEASE TO CAST THE SELECTED CHARM.",
-                  "GESTURE: DRAW ITS PATTERN, THEN RELEASE.","AFTER LIFTING A BLOCK, HOLD RIGHT TRIGGER.",
-                  "MOVE THE WAND TO GUIDE IT ONTO A PLATE.","RELEASE TO DROP. VOICE CAST KNOWS CHARMS TOO."}}
-            }};
-            for(unsigned i=0;i<pages[help_page].size();++i)text(pages[help_page][i],62,151+28*float(i),1.8F,0xffffff);
-            text("PAGE "+std::to_string(help_page+1)+" / "+std::to_string(kControlsPageCount),260,389,2,0xffe164);
-            text("STICK: CHANGE PAGE   TRIGGER: NEXT",62,421,1.65F,0xd2beaa);
-            text("B: VR SETTINGS   " kVrMenuChordShort ": CLOSE",62,446,1.65F,0xd2beaa);
-            return out;
-        }
-        text(screen==FrontScreen::Debug?"PERFORMANCE DEBUGGER":"VR SETTINGS",screen==FrontScreen::Debug?194.0F:254.0F,78,2,0xffe164);
-        if(screen==FrontScreen::Debug){
-            text("LIVE FRAME TIMINGS / DEVICE COUNTERS",110,108,2,0xd2beaa);
-            text(debug_pinned?kVrMenuChordShort ": HIDE / SETTINGS":"TRIGGER: PIN + PLAY    B: BACK TO SETTINGS",65,438,1.8F,0xd2beaa);
-        }else{
-            const std::array<std::string,kVrMenuRowCount> rows{"RENDER SCALE","SSR - WOOD FLOORS","PERFORMANCE DEBUGGER","LESSON DIFFICULTY","CUTSCENE CAMERA","SPELL CASTING","REFRESH RATE","VOICE CAST","VOICE HINTS","TURNING","TURN SPEED","CONTROLS","GPU BOOST","SUBTITLES","RETURN"};
-            for(unsigned i=0;i<kVrMenuRowCount;++i){
-                const float y=VrMenuRowY(i);
-                if(selection==i)tile(42,y-3,556,20,assets.white,0x875f19);
-                text(rows[i],62,y,2.1F,selection==i?0xfff5ff:0xffe164);
-            }
-            text(vr.relaxed_lesson?"RELAXED":"ORIGINAL",443,VrMenuRowY(3),2.1F,0xffffff);
-            text(vr.first_person_cutscenes?"HARRY 1ST PERSON":"THEATRICAL",410,VrMenuRowY(4),1.65F,0xffffff);
-            text(vr.casting_mode==CastingMode::VisibleGesture?"VISIBLE GESTURE":vr.casting_mode==CastingMode::Gesture?"GESTURE":"CLASSIC",410,VrMenuRowY(5),1.65F,0xffffff);
-            text(vr.voice_cast?"ON":"OFF",443,VrMenuRowY(7),2.1F,0xffffff);
-            text(vr.voice_hints?"ON":"OFF",443,VrMenuRowY(8),2.1F,0xffffff);
-            text("STICK: SELECT / ADJUST    TRIGGER: OPEN",72,393,1.8F,0xd2beaa);
-            text(kVrMenuChordShort ": CLOSE    B: BACK",82,426,1.8F,0xd2beaa);
-            const char* hint=selection==3?(vr.relaxed_lesson?"RELAXED: WIDE TOLERANCE, NO TIMER":"ORIGINAL: 12S, 50 / 65 / 80 / 95%"):
-                selection==4?"SWITCHES LIVE - HEAD MOVEMENT STAYS FREE":
-                selection==5?(vr.casting_mode==CastingMode::VisibleGesture?"DRAW YOUR GESTURE - WAND TRACE VISIBLE":
-                    vr.casting_mode==CastingMode::Gesture?"DRAW YOUR GESTURE - NO TRACE OR TEMPLATE":"AIM, HOLD AND RELEASE - AUTO SPELL SELECT"):
-                selection==6?"AVAILABLE HEADSET RATES - APPLIES LIVE":
-                selection==7?"OPTIONAL VOICE INPUT WITH ANY CASTING MODE":
-                selection==8?"SHOW VOICE PROMPTS ABOVE THE AIMED TARGET":
-                selection==kVrTurningRow?"SNAP: 30 DEGREE STEPS / SMOOTH: CONTINUOUS":
-                selection==kVrTurnSpeedRow?"SMOOTH TURN SPEED - DEGREES PER SECOND":
-                selection==kVrControlsRow?"MOVEMENT, RECENTERING AND ALL CASTING MODES":
-                selection==kVrGpuBoostRow?"HIGHER GPU POWER REQUEST - USES MORE BATTERY":
-                selection==kVrSubtitlesRow?"TEXT: UNVOICED LINES + PROMPTS / ALL: EVERY LINE":
-                "LIVE SETTINGS - 175% USES 3.06X BASE PIXELS";
-            text(vr_save_failed?"SAVE FAILED - SETTINGS ARE TEMPORARY":hint,65,446,1.65F,0xd2beaa);
         }
         return out;
     }
@@ -1858,63 +1702,6 @@ std::vector<std::pair<std::string,std::vector<FrontQuad>>> QuestFrontEnd::LevelH
         std::vector<FrontQuad>{{8,316,256,256,0,0,1,1,a.boss_empty,0xffffff},cropped(h.boss_bar,8,316,px)});
     if(h.has_seed)for(unsigned n=0;n<100;++n)out.emplace_back(id("seed_count_",n),PlaqueCounterQuads(h.seed_icon,160,n));
     return out;
-}
-std::vector<FrontQuad> QuestFrontEnd::VrValueQuads(int value,bool scale)const{
-    std::vector<FrontQuad> out;float x=443;
-    const std::string label=value==0&&!scale?"OFF":std::to_string(value)+"%";
-    for(unsigned char ch:label){
-        if(ch!=' ')out.push_back({x,VrMenuRowY(scale?0:1),10.5F,14.7F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,5.0F/256,7.0F/256,assets.font,0xffffff});
-        x+=12.6F;
-    }return out;
-}
-std::vector<FrontQuad> QuestFrontEnd::VrRefreshQuads(int hz)const{
-    std::vector<FrontQuad> out;float x=443;
-    for(unsigned char ch:hz?std::to_string(hz)+" HZ":std::string("RUNTIME")){
-        if(ch!=' ')out.push_back({x,VrMenuRowY(6),10.5F,14.7F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,5.0F/256,7.0F/256,assets.font,0xffffff});
-        x+=12.6F;
-    }return out;
-}
-std::vector<FrontQuad> QuestFrontEnd::VrGpuBoostQuads(bool enabled)const{
-    auto result=VrTurningQuads(enabled);
-    result.clear();float x=443;
-    for(unsigned char ch:std::string(enabled?"ON":"OFF")){
-        result.push_back({x,VrMenuRowY(kVrGpuBoostRow),8.25F,11.55F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,11.0F/256,14.0F/256,assets.font,0xffffff});x+=8.25F;
-    }
-    return result;
-}
-// Live value of the SUBTITLES row, baked once per setting.
-std::vector<FrontQuad> QuestFrontEnd::VrSubtitleQuads(int setting)const{
-    std::vector<FrontQuad> result;float x=443;
-    for(unsigned char ch:std::string(subtitles::SettingLabel(setting))){
-        if(ch!=' ')result.push_back({x,VrMenuRowY(kVrSubtitlesRow),8.25F,11.55F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,11.0F/256,14.0F/256,assets.font,0xffffff});
-        x+=8.25F;
-    }
-    return result;
-}
-std::vector<FrontQuad> QuestFrontEnd::VrTurningQuads(bool smooth)const{
-    std::vector<FrontQuad> out;float x=443;
-    for(unsigned char ch:smooth?std::string("SMOOTH"):std::string("SNAP")){
-        out.push_back({x,VrMenuRowY(kVrTurningRow),10.5F,14.7F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,
-            5.0F/256,7.0F/256,assets.font,0xffffff});
-        x+=12.6F;
-    }return out;
-}
-std::vector<FrontQuad> QuestFrontEnd::VrTurnSpeedQuads(int degrees)const{
-    std::vector<FrontQuad> out;float x=443;
-    for(unsigned char ch:std::to_string(degrees)+" DEG/S"){
-        if(ch!=' ')out.push_back({x,VrMenuRowY(kVrTurnSpeedRow),8.25F,11.55F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,
-            5.0F/256,7.0F/256,assets.font,0xffffff});
-        x+=9.9F;
-    }return out;
-}
-std::vector<FrontQuad> QuestFrontEnd::VrVoiceStatusQuads(unsigned status)const{
-    const char* labels[]{"VOICE OFF","MIC PERMISSION REQUIRED","LOADING VOICE MODEL","VOICE READY - AIM AND HOLD",
-        "LISTENING FOR A SPELL","WAITING TO LISTEN AGAIN","VOICE MODEL UNAVAILABLE","MIC RETRYING AUTOMATICALLY"};
-    std::vector<FrontQuad> out;float x=145;
-    for(unsigned char ch:std::string(labels[std::min(status,7U)])){
-        if(ch!=' ')out.push_back({x,408,7.5F,10.5F,float(ch%16*16+2)/256,float(ch/16*16+2)/256,5.0F/256,7.0F/256,assets.font,0xffffff});
-        x+=9;
-    }return out;
 }
 std::vector<FrontQuad> QuestFrontEnd::VoiceAimQuads(unsigned status,std::string_view word)const{
     const char* labels[]{"","ALLOW MICROPHONE","PREPARING VOICE","PLEASE WAIT",

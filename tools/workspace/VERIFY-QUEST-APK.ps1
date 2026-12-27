@@ -311,8 +311,8 @@ try {
     # comparisons need not retain every legacy literal.
     $settingsWriter = if($ExpectedVersionCode -ge 56){'HPVR_VR7'}elseif($ExpectedVersionCode -ge 48){'HPVR_VR6'}elseif($voiceBuild){'HPVR_VR5'}elseif($ExpectedVersionCode -ge 41){'HPVR_VR4'}else{'HPVR_VR3'}
     if($ExpectedVersionCode -ge 56){
-        foreach($marker in @('SNAP: 30 DEGREE STEPS / SMOOTH: CONTINUOUS',
-                'SMOOTH TURN SPEED - DEGREES PER SECOND','[hpvr.quest.broom.avatar]')){
+        foreach($marker in @('The right stick turns you in steps of 30 degrees. The most comfortable choice.',
+                'How fast smooth turning is, in degrees per second.','[hpvr.quest.broom.avatar]')){
             if(-not $readOnlyData.Contains($marker)){throw "APK missing C56 feature: $marker"}
         }
     }
@@ -331,7 +331,7 @@ try {
             if (-not $readOnlyData.Contains($marker)) { throw "APK missing C44 voice marker: $marker" }
         }
         if($ExpectedVersionCode -ge 61){
-            $spellHelp = if($ExpectedVersionCode -ge 100){'SAY ITS SPELL: FLIPENDO, ALOHOMORA,'}else{'SAY ALOHOMORA'}
+            $spellHelp = if($ExpectedVersionCode -ge 100){'Say its spell: Flipendo, Alohomora, Wingardium Leviosa,'}else{'SAY ALOHOMORA'}
             foreach($marker in @($spellHelp,'ALOHOMORA','[hpvr.quest.lock.particles]')){
                 if(-not $readOnlyData.Contains($marker)){throw "APK missing Charms casting marker: $marker"}
             }
@@ -358,7 +358,7 @@ try {
         $noticeBoundary, 'lesson_difficulty=ORIGINAL_OPTIONAL_RELAXED',
         'capture=WORLD_BEFORE_OVERLAY trace=PROJECTED_16', 'vkCreateRenderPass(left_overlay_load)',
         '[hpvr.quest.perf]', '/perfmetrics_meta/device/gpu_utilization', 'PERFORMANCE DEBUGGER',
-        'BOTH GRIPS + MENU: HIDE / SETTINGS', 'pickup_wizardcard2', 'hprops.hogwartsurn')) {
+        'Opens and closes this VR menu.', 'pickup_wizardcard2', 'hprops.hogwartsurn')) {
         if (-not $readOnlyData.Contains($marker)) { throw "APK missing C35 marker: $marker" }
     }
     foreach ($marker in @('camera=LIVE_HARRY_OR_THEATRICAL', 'vr_menu=CINEMATIC_RIG_WINDOW',

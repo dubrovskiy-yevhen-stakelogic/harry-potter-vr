@@ -55,13 +55,23 @@ function(hpvr_embed_shader source_file output_name symbol_name shader_stage)
         DEPENDS
             "${HPVR_SHADER_SOURCE_DIR}/${source_file}"
             "${HPVR_SHADER_SOURCE_DIR}/reflection_hit_policy.h"
+            "${HPVR_SHADER_SOURCE_DIR}/wood_reflection.h"
             "${HPVR_SHADER_SOURCE_DIR}/abyss_fog.h"
+            "${HPVR_SHADER_SOURCE_DIR}/world_surface.h"
             "${HPVR_QUEST_CPP}/cmake/embed_binary.cmake"
         VERBATIM)
     set(HPVR_GENERATED_SHADER_HEADERS ${HPVR_GENERATED_SHADER_HEADERS} "${header_file}" PARENT_SCOPE)
 endfunction()
 hpvr_embed_shader(hogwarts.vert hogwarts_vert kHogwartsVertexSpirv vertex)
 hpvr_embed_shader(hogwarts.frag hogwarts_frag kHogwartsFragmentSpirv fragment)
+hpvr_embed_shader(wood_trace.vert wood_trace_vert kWoodTraceVertexSpirv vertex)
+hpvr_embed_shader(wood_trace.frag wood_trace_frag kWoodTraceFragmentSpirv fragment)
+hpvr_embed_shader(panel.vert panel_vert kPanelVertexSpirv vertex)
+hpvr_embed_shader(panel.frag panel_frag kPanelFragmentSpirv fragment)
+hpvr_embed_shader(world_surface.vert world_surface_vert kWorldSurfaceVertexSpirv vertex)
+hpvr_embed_shader(world_plain.frag world_plain_frag kWorldPlainFragmentSpirv fragment)
+hpvr_embed_shader(world_masked.frag world_masked_frag kWorldMaskedFragmentSpirv fragment)
+hpvr_embed_shader(world_plain_fog.frag world_plain_fog_frag kWorldPlainFogFragmentSpirv fragment)
 hpvr_embed_shader(wand.vert wand_vert kWandVertexSpirv vertex)
 hpvr_embed_shader(wand.frag wand_frag kWandFragmentSpirv fragment)
 hpvr_embed_shader(particle.vert particle_vert kParticleVertexSpirv vertex)
@@ -109,6 +119,15 @@ target_compile_definitions(hpvr_pcvr PRIVATE
 option(HPVR_DEVELOPER_MAPS "Honour --developer-maps / HPVR_DEVELOPER_MAPS=1" OFF)
 if(HPVR_DEVELOPER_MAPS)
     target_compile_definitions(hpvr_pcvr PRIVATE HPVR_DEVELOPER_MAPS=1)
+endif()
+# Bench builds only: draw along the headset path (world clusters, frustum culling, torch batching), so that
+# picture tests on the PC say something about the Quest renderer.
+option(HPVR_BENCH_QUEST_DRAW "Use the Quest draw path in a developer build" OFF)
+if(HPVR_BENCH_QUEST_DRAW)
+    if(NOT HPVR_DEVELOPER_MAPS)
+        message(FATAL_ERROR "HPVR_BENCH_QUEST_DRAW needs HPVR_DEVELOPER_MAPS=ON: it is never part of a release")
+    endif()
+    target_compile_definitions(hpvr_pcvr PRIVATE HPVR_BENCH_QUEST_DRAW=1)
 endif()
 target_include_directories(hpvr_pcvr PRIVATE
     compat

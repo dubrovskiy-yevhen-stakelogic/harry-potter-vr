@@ -56,7 +56,7 @@ inline fire1::Probes Fire1Probes(const Fire1SceneRuntime& s,const std::vector<Co
         if(const auto hit=s.floor_cache.find(key);hit!=s.floor_cache.end())return hit->second;
         const auto p=Fire1ToScene(s,u);
         float best=-std::numeric_limits<float>::infinity();
-        for(const auto& t:triangles){float h;
+        for(const auto& t:collision::NearPoint(triangles,p[0],p[2])){float h;
             if(t.normal[1]>=kWalkableNormalY&&CollisionTriangleHeightAtXZ(t,p[0],p[2],&h)&&h<=p[1]+.5F)best=std::max(best,h);}
         std::optional<float> result;
         if(std::isfinite(best))result=(best+s.origin[1])/kMetersPerUnrealUnit;

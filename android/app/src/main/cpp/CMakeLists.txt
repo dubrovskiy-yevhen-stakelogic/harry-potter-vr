@@ -38,7 +38,9 @@ function(hpvr_embed_shader source_file output_name symbol_name shader_stage)
         DEPENDS
             "${HPVR_SHADER_SOURCE_DIR}/${source_file}"
             "${HPVR_SHADER_SOURCE_DIR}/reflection_hit_policy.h"
+            "${HPVR_SHADER_SOURCE_DIR}/wood_reflection.h"
             "${HPVR_SHADER_SOURCE_DIR}/abyss_fog.h"
+            "${HPVR_SHADER_SOURCE_DIR}/world_surface.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake"
         VERBATIM)
     set(HPVR_GENERATED_SHADER_HEADERS
@@ -47,6 +49,14 @@ endfunction()
 
 hpvr_embed_shader(hogwarts.vert hogwarts_vert kHogwartsVertexSpirv vertex)
 hpvr_embed_shader(hogwarts.frag hogwarts_frag kHogwartsFragmentSpirv fragment)
+hpvr_embed_shader(wood_trace.vert wood_trace_vert kWoodTraceVertexSpirv vertex)
+hpvr_embed_shader(wood_trace.frag wood_trace_frag kWoodTraceFragmentSpirv fragment)
+hpvr_embed_shader(panel.vert panel_vert kPanelVertexSpirv vertex)
+hpvr_embed_shader(panel.frag panel_frag kPanelFragmentSpirv fragment)
+hpvr_embed_shader(world_surface.vert world_surface_vert kWorldSurfaceVertexSpirv vertex)
+hpvr_embed_shader(world_plain.frag world_plain_frag kWorldPlainFragmentSpirv fragment)
+hpvr_embed_shader(world_masked.frag world_masked_frag kWorldMaskedFragmentSpirv fragment)
+hpvr_embed_shader(world_plain_fog.frag world_plain_fog_frag kWorldPlainFogFragmentSpirv fragment)
 hpvr_embed_shader(wand.vert wand_vert kWandVertexSpirv vertex)
 hpvr_embed_shader(wand.frag wand_frag kWandFragmentSpirv fragment)
 hpvr_embed_shader(particle.vert particle_vert kParticleVertexSpirv vertex)
@@ -74,6 +84,8 @@ add_library(hpvr_quest_lifecycle STATIC
     "${HPVR_ROOT}/src/quest/src/quest_creature_director.cpp"
     "${HPVR_ROOT}/src/quest/src/quest_snare_room.cpp"
     "${HPVR_ROOT}/src/quest/src/quest_frontend.cpp"
+    "${HPVR_ROOT}/src/quest/src/quest_vr_menu.cpp"
+    "${HPVR_ROOT}/src/quest/src/quest_vr_panel.cpp"
     "${HPVR_ROOT}/src/quest/src/quest_lev3_intro.cpp"  # Lev3_Intro census/lesson/flow
     "${HPVR_ROOT}/src/quest/src/quest_final_level.cpp"  # Lev5_Final level loader
     "${HPVR_ROOT}/src/quest/src/quest_frontend_flow.cpp"  # end-game flow and credits (quest_frontend.cpp)

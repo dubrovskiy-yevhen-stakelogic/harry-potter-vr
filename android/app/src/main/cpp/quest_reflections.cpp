@@ -102,6 +102,7 @@ void ReflectionHistory::Prepare(bool enabled,int strength,const Matrix4& current
     if(!enabled_||last_width_!=width||last_height_!=height||!stable)valid_=false;
     data_.params={valid_?float(strength)*.01F:0.0F,float(ReflectionExtent(last_width_,divisor_))/float(width_),float(ReflectionExtent(last_height_,divisor_))/float(height_),12.0F};
     data_.depth_uv={float(ReflectionExtent(last_width_,depth_divisor_))/float(depth_width_),float(ReflectionExtent(last_height_,depth_divisor_))/float(depth_height_),0,0};
+    if(!valid_)data_.wood_uv[3]=0;
     std::memcpy(mapped_,&data_,sizeof(data_));
 }
 void ReflectionHistory::Capture(VkCommandBuffer command,VkImage color,VkImage depth,const Matrix4& matrix,unsigned width,unsigned height){

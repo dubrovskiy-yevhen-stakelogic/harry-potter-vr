@@ -10,7 +10,8 @@ public:
     bool Create(VkPhysicalDevice physical,VkDevice device,unsigned width,unsigned height,VkFormat color,VkFormat depth,unsigned layers=1);
     void Destroy();
     void Bind(VkDescriptorSet set) const;
-    void Begin(VkCommandBuffer command,unsigned layer) const;
+    // With an area only that part is cleared and stored; the rest of the layer becomes undefined.
+    void Begin(VkCommandBuffer command,unsigned layer,const VkRect2D* area=nullptr) const;
     // The composite binds the whole array, so a skipped layer needs one cleared pass first.
     void EnsureLayer(VkCommandBuffer command,unsigned layer) const;
     VkRenderPass Pass() const {return pass_;}
@@ -27,5 +28,6 @@ private:
     std::array<VkImageView,2> views_{};
     std::array<VkDeviceMemory,2> memory_{};
     unsigned width_=0,height_=0;
+    VkExtent2D granularity_{1,1};
 };
 }

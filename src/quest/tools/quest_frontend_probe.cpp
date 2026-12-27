@@ -1,7 +1,6 @@
 #include "hpvr/quest_frontend.h"
 #include "hpvr/quest_ambient_audio_plan.h"
 #include "hpvr/quest_level_select.h"
-#include "hpvr/quest_performance.h"
 #include <iostream>
 #include <fstream>
 #include <cmath>
@@ -94,16 +93,6 @@ int main(int argc,char**argv){
    for(const auto& [key,element]:f.LevelHudBakes())  // BroomHud sample
     if(key=="hoop_bar_33"||key=="hoop_count_27"||key=="timer_bar_120")quads.insert(quads.end(),element.begin(),element.end());
   }
-  if(f.screen==hpvr::quest::FrontScreen::Vr&&!hud)for(bool scale:{false,true}){
-   const auto values=f.VrValueQuads(scale?f.vr.render_scale:f.vr.ssr,scale);quads.insert(quads.end(),values.begin(),values.end());}
-  if(f.screen==hpvr::quest::FrontScreen::Debug&&!hud){
-   // Layout-only preview. N/A is deliberate: these are not headset measurements.
-   const auto lines=hpvr::quest::PerformanceLines({});
-   for(unsigned row=0;row<lines.size();++row){float x=40;
-    for(unsigned char ch:lines[row]){if(ch!=' ')quads.push_back({x,float(150+row*26),9,12.6F,
-      float(ch%16*16+2)/256,float(ch/16*16+2)/256,5.0F/256,7.0F/256,f.assets.font,0xffffff});x+=10.8F;}
-   }
-  }
   for(const auto&q:quads){
    const auto&t=f.assets.textures.at(q.texture);
    for(int y=std::max(0,int(q.y));y<std::min(480,int(std::ceil(q.y+q.h)));++y)
@@ -127,18 +116,9 @@ int main(int argc,char**argv){
  image("hud.ppm",true);
  if(map_id==hpvr::quest::kHogwartsReturnMapId)for(unsigned hits=0;hits<=4;++hits)
   image("peeves-health-"+std::to_string(hits)+".ppm",true,static_cast<int>(hits));
- f.screen=hpvr::quest::FrontScreen::Vr;f.selection=1;image("vr-settings.ppm");
  f.progress.health=90;image("hud-damaged.ppm",true);
- f.screen=hpvr::quest::FrontScreen::Debug;f.selection=0;image("debugger.ppm");
- f.debug_pinned=true;image("debugger-pinned.ppm");
  f.ShowNotice(false);image("welcome.ppm");
  f.ShowNotice(true);image("release-end.ppm");
- f.screen=hpvr::quest::FrontScreen::Vr;f.selection=3;f.vr.relaxed_lesson=false;image("difficulty-original.ppm");
- f.vr.relaxed_lesson=true;image("difficulty-relaxed.ppm");
- f.selection=4;f.vr.first_person_cutscenes=false;image("camera-theatrical.ppm");
- f.vr.first_person_cutscenes=true;image("camera-harry.ppm");
- f.screen=hpvr::quest::FrontScreen::Controls;
- for(unsigned page=0;page<hpvr::quest::kControlsPageCount;++page){f.controls_page=page;image("controls-"+std::to_string(page)+".ppm");}
  f.screen=hpvr::quest::FrontScreen::Levels;f.selection=map_id;image("levels.ppm");
  // A locked row, a later chapter and the between-level summary.
  f.level_ui.unlocks=hpvr::quest::levels::ComputeLevelUnlocks(1U<<2,3,false);f.level_ui.page=0;f.selection=3;image("levels-locked.ppm");

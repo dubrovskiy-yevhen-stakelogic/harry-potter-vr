@@ -146,7 +146,8 @@ inline const BeanDraw* LooseBeanMesh(const std::vector<BeanDraw>& beans,std::uin
 float LooseBeanTrace(const std::vector<CollisionTriangle>& triangles,const std::array<float,3>& origin,
     const std::array<float,3>& direction,std::array<float,3>* normal){
     constexpr float reach=1.5F;float nearest=std::numeric_limits<float>::infinity();
-    for(const auto& t:triangles){
+    for(const auto& t:collision::Near(triangles,std::min(origin[0],origin[0]+direction[0]*reach),std::max(origin[0],origin[0]+direction[0]*reach),
+            std::min(origin[2],origin[2]+direction[2]*reach),std::max(origin[2],origin[2]+direction[2]*reach))){
         bool near=true;
         for(unsigned a=0;a<3&&near;++a){
             const float end=origin[a]+direction[a]*reach;

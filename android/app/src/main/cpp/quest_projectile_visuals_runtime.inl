@@ -150,7 +150,7 @@ inline spawn_visuals::FloorProbe SceneFloorProbe(const CreatureFrame& frame, con
     return [&frame, &triangles](const spawn_visuals::Vec3& unreal) -> std::optional<float> {
         const auto scene = frame.ToScene(unreal);
         float best = -std::numeric_limits<float>::infinity();
-        for (const auto& t : triangles) {
+        for (const auto& t : collision::NearPoint(triangles, scene[0], scene[2])) {
             if (std::abs(t.normal[1]) < kWalkableNormalY) continue;
             float height = 0;
             if (CollisionTriangleHeightAtXZ(t, scene[0], scene[2], &height) && height <= scene[1] + 1e-3F)

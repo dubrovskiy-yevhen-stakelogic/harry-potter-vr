@@ -97,7 +97,7 @@ public final class HPVRActivity extends NativeActivity {
     @Override protected void onDestroy() {
         super.onDestroy();
         // The next start gets a fresh process; the setup window has its own.
-        if (setupOpened) System.exit(0);
+        if (setupOpened || isFinishing()) System.exit(0);  // the next start is always a fresh one
     }
     public String getVoiceModelPath() { return voiceModelPath; }
     public boolean isVoicePermissionGranted() {

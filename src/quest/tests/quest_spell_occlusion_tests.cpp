@@ -150,7 +150,7 @@ void Wiring(){
     const auto cast=scene.find("void QuestScene::UpdateBasicCast(");
     const auto hook=scene.find("if(const auto* c=FindRetailAimCylinder(state.retail_aim_cylinders,actor.actor_reference)){",cast);
     const auto use=scene.find("if(!c->blocks)continue;low=AddVector(c->minimum,actor.cutscene_offset);high=AddVector(c->maximum,actor.cutscene_offset);}",hook);
-    const auto pick=scene.find("const auto target=FindChallengeSpellTarget(tip,direction,&target_distance,&state.aim_minimum,&state.aim_maximum);",cast);
+    const auto pick=scene.find("const auto target=FindChallengeSpellTarget(tip,direction,&target_distance,&state.aim_minimum,&state.aim_maximum,\n            HPVR_PERF_SWITCH(\"cpu1\",1)?world_hit:std::nullopt);",cast);
     Check(cast!=std::string::npos&&hook!=std::string::npos&&use!=std::string::npos&&pick!=std::string::npos&&hook<use&&use<pick,
         "the aim's character blockers use the retail cylinder of a tentacula head");
     Check(scene.find("state.retail_aim_cylinders=RetailAimCylinders(quest_census,player_start,player_start_yaw,")!=std::string::npos,

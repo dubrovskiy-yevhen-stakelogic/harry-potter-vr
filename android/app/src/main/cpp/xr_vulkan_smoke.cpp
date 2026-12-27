@@ -2,6 +2,9 @@
 #include "hpvr/quest_reflection_math.h"
 
 #include "quest_scene.h"
+#include "quest_perf_switch.h"
+#include "quest_draw_count.h"
+#include "quest_frame_peaks.h"
 #include "quest_load_trace.h"
 #include "quest_voice_cast_android.h"
 #if defined(__ANDROID__)
@@ -9,6 +12,7 @@
 #endif
 
 #include "hpvr/quest_view.h"
+#include "hpvr/quest_vr_menu_input.h"
 #include "hpvr/quest_recenter.h"
 #include "hpvr/quest_gesture.h"
 #include "hpvr/quest_lumos.h"
@@ -17,6 +21,7 @@
 #include "hpvr/quest_frontend_flow.h"  // level info page
 #include "hpvr/quest_startup.h"
 #include "hpvr/quest_loading_indicator.h"
+#include "hpvr/quest_eye_size.h"
 
 #include <android/log.h>
 #if defined(__ANDROID__)
@@ -25,6 +30,7 @@
 #include <vulkan/vulkan.h>
 
 #include <openxr/openxr_platform.h>
+#include "quest_eye_targets.h"
 
 #include <algorithm>
 #include <array>
@@ -54,6 +60,8 @@ namespace {
 
 constexpr char kLogTag[] = "HPVR.Quest";
 constexpr std::uint32_t kViewCount = 2;
+constexpr unsigned kSceneFrameSlots=8;  // swapchain images the scene keeps per-frame data for: new eye images may come in another number
+using FrameCommands=std::array<VkCommandBuffer,2>;  // the left eye when it is submitted first, then the rest of the frame
 double WallMs(){return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 #if defined(_WIN32)
 }  // namespace
@@ -138,7 +146,7 @@ bool FindDeviceMemoryType(const VkPhysicalDevice physical_device,
 
 }  // namespace
 
-struct XrVulkanSmoke::State {
+struct XrVulkanSmoke::State : EyeTargets {
     QuestVoiceCast voice;
     bool voice_permission=false,voice_configured=false,voice_was_enabled=false;
     double voice_platform_poll=0;
@@ -180,6 +188,13 @@ struct XrVulkanSmoke::State {
     bool sprint_enabled=false,sprint_button_held=false;
     XrAction left_squeeze=XR_NULL_HANDLE,right_squeeze=XR_NULL_HANDLE;
     VrMenuChord vr_chord;
+    struct {
+        XrAction left_trigger=XR_NULL_HANDLE,x=XR_NULL_HANDLE,y=XR_NULL_HANDLE;
+        vrmenu::MenuButton button;
+        vrmenu::Input sample;
+        vrmenu::Carry carry;
+        bool tap=false,recenter=false;
+    } menu; // quest_menu_input.inl
     bool vr_menu_requested=false;
     bool ui_trigger_consumed=false;
     bool input_release_pending=false;
@@ -190,31 +205,26 @@ struct XrVulkanSmoke::State {
     XrPath right_hand = XR_NULL_PATH;
     XrSpace grip_space = XR_NULL_HANDLE;
     XrSpace aim_space = XR_NULL_HANDLE;
-    XrSwapchain swapchain = XR_NULL_HANDLE;
     bool running = false;
 
     VkFormat color_format = VK_FORMAT_UNDEFINED;
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    unsigned recommended_width=0,recommended_height=0;
+    unsigned recommended_width=0,recommended_height=0,maximum_width=0,maximum_height=0;
+    EyeSizeKeeper eye_size;
     VkRenderPass render_pass = VK_NULL_HANDLE;
     VkRenderPass overlay_pass = VK_NULL_HANDLE;
+    VkRenderPass render_pass_drop = VK_NULL_HANDLE, overlay_pass_drop = VK_NULL_HANDLE;  // the same, but nobody reads the depth afterwards
     VkCommandPool command_pool = VK_NULL_HANDLE;
-    std::vector<XrSwapchainImageVulkanKHR> swapchain_images;
-    std::vector<std::array<VkImageView, kViewCount>> image_views;
-    std::vector<std::array<VkFramebuffer, kViewCount>> framebuffers;
-    std::vector<VkImage> depth_images;
-    std::vector<VkDeviceMemory> depth_memories;
-    std::vector<std::array<VkImageView, kViewCount>> depth_views;
-    std::vector<VkCommandBuffer> command_buffers;
+    std::vector<FrameCommands> command_buffers;  // from command_pool, reset one by one
+    std::vector<VkCommandPool> frame_pools;      // one per swapchain image, reset as a whole
+    std::vector<FrameCommands> frame_buffers;    // from frame_pools
     std::vector<VkFence> fences;
     int frame_in_flight=-1;           // image index of the last submitted frame, until its fence has been waited for
     bool frame_in_flight_history=false,frame_in_flight_performance=false;  // its history copy; its counters are ready to show
     VkQueryPool timing_pool=VK_NULL_HANDLE;
     unsigned timestamp_bits=0;float timestamp_period=0;
     PerformanceSnapshot performance;
-    double perf_start=0;unsigned perf_frames=0;
+    double perf_start=0;unsigned perf_frames=0;FramePeaks peaks;
     PFN_xrQueryPerformanceMetricsCounterMETA query_metric=nullptr;
     PFN_xrSetPerformanceMetricsStateMETA set_metrics=nullptr;
     std::array<XrPath,4> metric_paths{};
@@ -281,6 +291,7 @@ void ResetSceneInput(auto& state,bool reset_placement){
     state.trigger_value=0;state.cast_held=state.back_held=state.jump_held=false;
     state.sprint_enabled=state.sprint_button_held=false;
     state.vr_menu_requested=false;state.vr_chord={};
+    state.menu.button={};state.menu.sample={};state.menu.carry={};state.menu.tap=state.menu.recenter=false;
     state.recenter_requested=false;state.recenter_chord.Reset();
     state.ui_trigger_consumed=true;
     state.input_release_pending=true;
@@ -289,7 +300,7 @@ void ResetSceneInput(auto& state,bool reset_placement){
     if(reset_placement){
         state.locomotion.Reset();state.have_world_head=false;state.rebase_head=false;
         state.cinematic_reference={};state.last_world_head={};state.last_world_capsule={};
-        state.performance={};state.perf_start=0;state.perf_frames=0;
+        state.performance={};state.perf_start=0;state.perf_frames=0;state.peaks={};
     }
 }
 
@@ -355,7 +366,7 @@ bool QueueSceneLoad(auto& state,unsigned map_id,bool transfer){
         // The last frame may still be drawn from the reflection buffer this clears.
         if(state.frame_in_flight>=0)(void)CheckVk(vkWaitForFences(state.device,1,
             &state.fences[static_cast<std::size_t>(state.frame_in_flight)],VK_TRUE,UINT64_MAX),"vkWaitForFences(scene load)");
-        state.scene.PrepareReflections(Matrix4{},state.width,state.height,false);
+        state.scene.PrepareReflections(std::array<Matrix4,2>{},state.width,state.height,false);
         ResetSceneInput(state,false);
         HPVR_LOGI("[hpvr.quest.scene.async] status=QUEUED map=%u transfer=%u startup=NON_BLOCKING",map_id,transfer?1U:0U);
         return true;
@@ -444,6 +455,8 @@ bool CreateStartupLayer(auto& s){
     return true;
 }
 
+#include "quest_eye_targets.inl"
+
 bool ResolveSceneLocomotion(
     void* const context,
     const std::array<float, 3>& capsule_center,
@@ -510,6 +523,9 @@ bool CreateInput(auto& state) {
         !CreateAction(state.action_set,XR_ACTION_TYPE_BOOLEAN_INPUT,"right_stick_click","Recenter With L3",state.right_hand,&state.right_stick_click_action) ||
         !CreateAction(state.action_set,XR_ACTION_TYPE_FLOAT_INPUT,"left_squeeze","Left Grip",state.left_hand,&state.left_squeeze) ||
         !CreateAction(state.action_set,XR_ACTION_TYPE_FLOAT_INPUT,"right_squeeze","Right Grip",state.right_hand,&state.right_squeeze) ||
+        !CreateAction(state.action_set,XR_ACTION_TYPE_FLOAT_INPUT,"left_trigger","VR Menu Previous Value",state.left_hand,&state.menu.left_trigger) ||
+        !CreateAction(state.action_set,XR_ACTION_TYPE_BOOLEAN_INPUT,"left_x","VR Menu Previous Page",state.left_hand,&state.menu.x) ||
+        !CreateAction(state.action_set,XR_ACTION_TYPE_BOOLEAN_INPUT,"left_y","VR Menu Next Page",state.left_hand,&state.menu.y) ||
         !CreateAction(state.action_set, XR_ACTION_TYPE_VECTOR2F_INPUT,
                       "left_move", "Move", state.left_hand,
                       &state.move_action) ||
@@ -522,7 +538,7 @@ bool CreateInput(auto& state) {
     }
 
     XrPath profile = XR_NULL_PATH;
-    std::array<XrPath, 14> source_paths{};
+    std::array<XrPath, 17> source_paths{};
     if (!StringToPath(state.xr_instance,
                       "/interaction_profiles/oculus/touch_controller",
                       &profile) ||
@@ -546,10 +562,13 @@ bool CreateInput(auto& state) {
         !StringToPath(state.xr_instance,"/user/hand/right/input/squeeze/value",&source_paths[10]) ||
         !StringToPath(state.xr_instance,"/user/hand/right/input/thumbstick/click",&source_paths[11]) ||
         !StringToPath(state.xr_instance,"/user/hand/left/output/haptic",&source_paths[12]) ||
-        !StringToPath(state.xr_instance,"/user/hand/right/output/haptic",&source_paths[13])) {
+        !StringToPath(state.xr_instance,"/user/hand/right/output/haptic",&source_paths[13]) ||
+        !StringToPath(state.xr_instance,"/user/hand/left/input/trigger/value",&source_paths[14]) ||
+        !StringToPath(state.xr_instance,"/user/hand/left/input/x/click",&source_paths[15]) ||
+        !StringToPath(state.xr_instance,"/user/hand/left/input/y/click",&source_paths[16])) {
         return false;
     }
-    const std::array<XrActionSuggestedBinding, 15> bindings{{
+    const std::array<XrActionSuggestedBinding, 18> bindings{{
         {state.grip_action, source_paths[0]},
         {state.aim_action, source_paths[1]},
         {state.trigger_action, source_paths[2]},
@@ -562,6 +581,7 @@ bool CreateInput(auto& state) {
         {state.left_squeeze,source_paths[9]},{state.right_squeeze,source_paths[10]},
         {state.right_stick_click_action,source_paths[11]},
         {state.haptic_left,source_paths[12]},{state.haptic_right,source_paths[13]},
+        {state.menu.left_trigger,source_paths[14]},{state.menu.x,source_paths[15]},{state.menu.y,source_paths[16]},
     }};
     XrInteractionProfileSuggestedBinding suggested{};
     suggested.type = XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING;
@@ -597,6 +617,7 @@ bool CreateInput(auto& state) {
         {state.haptic_left,"/user/hand/left/output/haptic"},{state.haptic_right,"/user/hand/right/output/haptic"},
         {state.grip_action,"/user/hand/right/input/grip/pose"},{state.aim_action,"/user/hand/right/input/aim/pose"},
         {state.trigger_action,"/user/hand/right/input/trigger/value"},{state.cast_action,"/user/hand/right/input/trigger/value"},
+        {state.menu.left_trigger,"/user/hand/left/input/trigger/value"},
         {state.move_action,"/user/hand/left/input/thumbstick"},{state.turn_action,"/user/hand/right/input/thumbstick"},
         {state.back_action,"/user/hand/right/input/b/click"},{state.jump_action,"/user/hand/right/input/a/click"},
         {state.menu_action,"/user/hand/left/input/b/click"},{state.sprint_action,"/user/hand/left/input/thumbstick/click"},
@@ -606,6 +627,7 @@ bool CreateInput(auto& state) {
         {state.haptic_left,"/user/hand/left/output/haptic"},{state.haptic_right,"/user/hand/right/output/haptic"},
         {state.grip_action,"/user/hand/right/input/grip/pose"},{state.aim_action,"/user/hand/right/input/aim/pose"},
         {state.trigger_action,"/user/hand/right/input/trigger/value"},{state.cast_action,"/user/hand/right/input/trigger/value"},
+        {state.menu.left_trigger,"/user/hand/left/input/trigger/value"},
         {state.move_action,"/user/hand/left/input/thumbstick"},{state.turn_action,"/user/hand/right/input/thumbstick"},
         {state.back_action,"/user/hand/right/input/menu/click"},{state.jump_action,"/user/hand/right/input/trackpad/click"},
         {state.menu_action,"/user/hand/left/input/menu/click"},{state.sprint_action,"/user/hand/left/input/thumbstick/click"},
@@ -615,6 +637,7 @@ bool CreateInput(auto& state) {
         {state.haptic_left,"/user/hand/left/output/haptic"},{state.haptic_right,"/user/hand/right/output/haptic"},
         {state.grip_action,"/user/hand/right/input/grip/pose"},{state.aim_action,"/user/hand/right/input/aim/pose"},
         {state.trigger_action,"/user/hand/right/input/trigger/value"},{state.cast_action,"/user/hand/right/input/trigger/value"},
+        {state.menu.left_trigger,"/user/hand/left/input/trigger/value"},
         {state.move_action,"/user/hand/left/input/trackpad"},{state.turn_action,"/user/hand/right/input/trackpad"},
         {state.back_action,"/user/hand/right/input/menu/click"},{state.jump_action,"/user/hand/right/input/trackpad/click"},
         {state.menu_action,"/user/hand/left/input/menu/click"},{state.sprint_action,"/user/hand/left/input/trackpad/click"},
@@ -694,6 +717,7 @@ void DestroyInputActions(auto& state) {
     state.back_action = XR_NULL_HANDLE;
     state.jump_action=state.menu_action=state.sprint_action=state.right_stick_click_action=XR_NULL_HANDLE;
     state.left_squeeze=state.right_squeeze=XR_NULL_HANDLE;
+    state.menu.left_trigger=state.menu.x=state.menu.y=XR_NULL_HANDLE;
     state.recenter_chord.Reset();state.recenter_requested=false;
     state.move_action = XR_NULL_HANDLE;
     state.turn_action = XR_NULL_HANDLE;
@@ -712,6 +736,8 @@ bool GetVectorAction(const XrSession session, const XrAction action,
     return CheckXr(xrGetActionStateVector2f(session, &info, output),
                    "xrGetActionStateVector2f");
 }
+
+#include "quest_menu_input.inl"
 
 bool SyncInput(auto& state, const XrTime predicted_time, const bool tracking_active,
                LocomotionInput* const locomotion_input,
@@ -796,20 +822,11 @@ bool SyncInput(auto& state, const XrTime predicted_time, const bool tracking_act
     state.quid_grip_value=focused?grips[1]:0;
     const bool menu_pressed=focused&&menu.isActive&&menu.currentState;
     state.squeeze=grips;
-#if defined(_WIN32)
-    // PCVR runtimes may reserve the left Menu button (SteamVR dashboard), so
-    // both grips + B opens the VR menu too. B alone stays back / game pause.
-    const bool b_pressed=state.back_held;
-    state.vr_menu_requested=state.vr_chord.Update(focused,menu_pressed||b_pressed,grips[0],grips[1]);
-    state.back_held=(b_pressed||menu_pressed)&&!state.vr_chord.consumed;
-#else
-    state.vr_menu_requested=state.vr_chord.Update(focused,menu_pressed,grips[0],grips[1]);
-    state.back_held=state.back_held||(menu_pressed&&!state.vr_chord.consumed);
-#endif
+    if(!SampleMenu(state,*locomotion_input,focused,menu_pressed,grips))return false;
     // quest_quidditch_brake.inl: in a Quidditch match B is the brake (retail bBroomBrake on Z), Menu pauses (retail Escape).
     if(!state.brake_held)state.brake_latch=false;
     else if(state.scene.QuidditchBrakeOwnsB())state.brake_latch=true;
-    if(state.brake_latch)state.back_held=menu_pressed&&!state.vr_chord.consumed;
+    if(state.brake_latch)state.back_held=state.menu.tap;
     get_info.subactionPath=state.left_hand;
     get_info.action=state.sprint_action;
     XrActionStateBoolean sprint{};sprint.type=XR_TYPE_ACTION_STATE_BOOLEAN;
@@ -820,12 +837,14 @@ bool SyncInput(auto& state, const XrTime predicted_time, const bool tracking_act
     if(!CheckXr(xrGetActionStateBoolean(state.session,&get_info,&right_click),"xrGetActionStateBoolean(recenter)"))return false;
     const bool right_held=focused&&right_click.isActive&&right_click.currentState;
     state.recenter_requested=state.recenter_chord.Update(focused,tracking_active,sprint_held,right_held);
+    if(tracking_active&&std::exchange(state.menu.recenter,false))state.recenter_requested=true; // RECENTER VIEW
     // Recovery must remain accessible even if the ordinary neutral-input latch
     // is waiting for a held stick. The chord never fires sprint or a spell.
     if(state.recenter_requested||state.recenter_chord.consumed){
         state.input_release_pending=true;
         *locomotion_input={};*cast_held=false;
         state.cast_held=state.back_held=state.jump_held=state.vr_menu_requested=state.brake_held=false;
+        state.menu.button={};state.menu.sample={};
         state.sprint_enabled=false;state.sprint_button_held=sprint_held;state.trigger_value=0;
         return true;
     }
@@ -840,9 +859,11 @@ bool SyncInput(auto& state, const XrTime predicted_time, const bool tracking_act
         state.input_release_pending=!neutral;
         *locomotion_input={};*cast_held=false;
         state.cast_held=state.back_held=state.jump_held=state.vr_menu_requested=state.brake_held=false;
+        state.menu.button={};state.menu.sample={};
         state.sprint_enabled=false;state.trigger_value=0;
         return true;
     }
+    vrmenu::HideCarried(state,locomotion_input,cast_held);
     get_info.subactionPath=state.right_hand;
 
     get_info.action = state.grip_action;
@@ -985,8 +1006,9 @@ bool XrVulkanSmoke::PumpHogwartsLoad() {
     state.scene.Swap(*state.loading_scene);
     SceneLoadTrace::Append(state.save_root,state.loading_map_id,"GPU_UPLOAD_BEGIN");
     const auto upload=[&](){return state.scene.CreateGpu(state.physical_device,state.device,state.queue,
-        state.queue_family,state.render_pass,state.width,state.height,state.color_format,state.depth_format,
-        static_cast<unsigned>(state.swapchain_images.size()));};
+        state.queue_family,state.render_pass,state.width,state.height,EyeWidth(state,kLargestRenderScale),EyeHeight(state,kLargestRenderScale),
+        state.color_format,state.depth_format,kSceneFrameSlots);};
+    FitEyeTargets(state);
     bool uploaded=false;
     try{uploaded=upload();}catch(const std::exception& error){
         HPVR_LOGE("[hpvr.quest.scene.async] status=GPU_EXCEPTION reason=%s",error.what());
@@ -1302,9 +1324,12 @@ bool XrVulkanSmoke::CreateSession() {
     state.height = std::max(views[0].recommendedImageRectHeight,
                             views[1].recommendedImageRectHeight);
     state.recommended_width=state.width;state.recommended_height=state.height;
-    // Bounded allocation once, active rendering rectangle changes live.
-    state.width=VrRenderExtent(state.width,175,std::min(views[0].maxImageRectWidth,views[1].maxImageRectWidth));
-    state.height=VrRenderExtent(state.height,175,std::min(views[0].maxImageRectHeight,views[1].maxImageRectHeight));
+    state.maximum_width=std::min(views[0].maxImageRectWidth,views[1].maxImageRectWidth);
+    state.maximum_height=std::min(views[0].maxImageRectHeight,views[1].maxImageRectHeight);
+    // The active rendering rectangle changes live inside these images; a scale above them gets new ones (FollowRenderScale).
+    const int eye_percent=WantedEyePercent(state);
+    state.width=EyeWidth(state,eye_percent);
+    state.height=EyeHeight(state,eye_percent);
     if (state.width == 0 || state.height == 0) {
         HPVR_LOGE(
             "[hpvr.quest.session] status=INVALID_RECOMMENDED_EXTENT width=%u "
@@ -1336,49 +1361,6 @@ bool XrVulkanSmoke::CreateSession() {
     state.color_format = SelectColorFormat(formats);
     if (state.color_format == VK_FORMAT_UNDEFINED) {
         HPVR_LOGE("[hpvr.quest.session] status=NO_SUPPORTED_COLOR_FORMAT");
-        DestroySession();
-        return false;
-    }
-
-    XrSwapchainCreateInfo swapchain_info{};
-    swapchain_info.type = XR_TYPE_SWAPCHAIN_CREATE_INFO;
-    swapchain_info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT|XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
-    swapchain_info.format = state.color_format;
-    swapchain_info.sampleCount = 1;
-    swapchain_info.width = state.width;
-    swapchain_info.height = state.height;
-    swapchain_info.faceCount = 1;
-    swapchain_info.arraySize = kViewCount;
-    swapchain_info.mipCount = 1;
-    if (!CheckXr(xrCreateSwapchain(state.session, &swapchain_info,
-                                   &state.swapchain),
-                 "xrCreateSwapchain")) {
-        DestroySession();
-        return false;
-    }
-
-    std::uint32_t image_count = 0;
-    if (!CheckXr(xrEnumerateSwapchainImages(state.swapchain, 0, &image_count,
-                                            nullptr),
-                 "xrEnumerateSwapchainImages(count)")) {
-        DestroySession();
-        return false;
-    }
-    if (image_count == 0) {
-        HPVR_LOGE("[hpvr.quest.session] status=NO_SWAPCHAIN_IMAGES");
-        DestroySession();
-        return false;
-    }
-    state.swapchain_images.resize(image_count);
-    for (auto& image : state.swapchain_images) {
-        image.type = XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR;
-        image.next = nullptr;
-    }
-    if (!CheckXr(xrEnumerateSwapchainImages(
-                     state.swapchain, image_count, &image_count,
-                     reinterpret_cast<XrSwapchainImageBaseHeader*>(
-                         state.swapchain_images.data())),
-                 "xrEnumerateSwapchainImages(values)")) {
         DestroySession();
         return false;
     }
@@ -1445,174 +1427,35 @@ bool XrVulkanSmoke::CreateSession() {
         DestroySession();
         return false;
     }
+    attachments[1].storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    if(!CheckVk(vkCreateRenderPass(state.device,&render_pass_info,nullptr,&state.render_pass_drop),
+                "vkCreateRenderPass(depth_dropped)")){DestroySession();return false;}
 
     // Compatible with world pipelines/framebuffers. LOAD only resumes the left
     // eye for HUD/wand after clean history capture; never redraws world geometry.
     attachments[0].loadOp=attachments[1].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
     attachments[0].initialLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     attachments[1].initialLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    if(!CheckVk(vkCreateRenderPass(state.device,&render_pass_info,nullptr,&state.overlay_pass_drop),
+                "vkCreateRenderPass(left_overlay_load_depth_dropped)")){DestroySession();return false;}
+    attachments[1].storeOp=VK_ATTACHMENT_STORE_OP_STORE;
     if(!CheckVk(vkCreateRenderPass(state.device,&render_pass_info,nullptr,&state.overlay_pass),
                 "vkCreateRenderPass(left_overlay_load)")){DestroySession();return false;}
 
-    VkCommandPoolCreateInfo pool_info{};
-    pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    pool_info.queueFamilyIndex = state.queue_family;
-    if (!CheckVk(vkCreateCommandPool(state.device, &pool_info, nullptr,
-                                     &state.command_pool),
-                 "vkCreateCommandPool")) {
+    if(!CreateEyeTargets(state,state.width,state.height,state)||!EnsureFrameSlots(state,state.swapchain_images.size())){
         DestroySession();
         return false;
     }
-
-    state.command_buffers.resize(image_count);
-    VkCommandBufferAllocateInfo allocate_info{};
-    allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    allocate_info.commandPool = state.command_pool;
-    allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    allocate_info.commandBufferCount = image_count;
-    if (!CheckVk(vkAllocateCommandBuffers(state.device, &allocate_info,
-                                          state.command_buffers.data()),
-                 "vkAllocateCommandBuffers")) {
-        DestroySession();
-        return false;
-    }
-
-    state.image_views.resize(image_count);
-    state.framebuffers.resize(image_count);
-    state.depth_images.resize(image_count, VK_NULL_HANDLE);
-    state.depth_memories.resize(image_count, VK_NULL_HANDLE);
-    state.depth_views.resize(image_count);
-    state.fences.resize(image_count, VK_NULL_HANDLE);
-    for (std::uint32_t image_index = 0; image_index < image_count;
-         ++image_index) {
-        VkImageCreateInfo depth_image_info{};
-        depth_image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        depth_image_info.imageType = VK_IMAGE_TYPE_2D;
-        depth_image_info.format = state.depth_format;
-        depth_image_info.extent = {state.width, state.height, 1};
-        depth_image_info.mipLevels = 1;
-        depth_image_info.arrayLayers = kViewCount;
-        depth_image_info.samples = VK_SAMPLE_COUNT_1_BIT;
-        depth_image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
-        depth_image_info.usage =
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        depth_image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        depth_image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (!CheckVk(vkCreateImage(state.device, &depth_image_info, nullptr,
-                                   &state.depth_images[image_index]),
-                     "vkCreateImage(depth)")) {
-            DestroySession();
-            return false;
-        }
-        VkMemoryRequirements depth_requirements{};
-        vkGetImageMemoryRequirements(state.device,
-                                     state.depth_images[image_index],
-                                     &depth_requirements);
-        std::uint32_t depth_memory_type = 0;
-        if (!FindDeviceMemoryType(
-                state.physical_device, depth_requirements.memoryTypeBits,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &depth_memory_type)) {
-            HPVR_LOGE(
-                "[hpvr.quest.session] status=NO_DEPTH_MEMORY_TYPE index=%u",
-                image_index);
-            DestroySession();
-            return false;
-        }
-        VkMemoryAllocateInfo depth_allocate{};
-        depth_allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        depth_allocate.allocationSize = depth_requirements.size;
-        depth_allocate.memoryTypeIndex = depth_memory_type;
-        if (!CheckVk(vkAllocateMemory(
-                         state.device, &depth_allocate, nullptr,
-                         &state.depth_memories[image_index]),
-                     "vkAllocateMemory(depth)") ||
-            !CheckVk(vkBindImageMemory(
-                         state.device, state.depth_images[image_index],
-                         state.depth_memories[image_index], 0),
-                     "vkBindImageMemory(depth)")) {
-            DestroySession();
-            return false;
-        }
-        for (std::uint32_t eye = 0; eye < kViewCount; ++eye) {
-            VkImageViewCreateInfo view_info{};
-            view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            view_info.image = state.swapchain_images[image_index].image;
-            view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            view_info.format = state.color_format;
-            view_info.components = {
-                VK_COMPONENT_SWIZZLE_IDENTITY,
-                VK_COMPONENT_SWIZZLE_IDENTITY,
-                VK_COMPONENT_SWIZZLE_IDENTITY,
-                VK_COMPONENT_SWIZZLE_IDENTITY,
-            };
-            view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            view_info.subresourceRange.baseMipLevel = 0;
-            view_info.subresourceRange.levelCount = 1;
-            view_info.subresourceRange.baseArrayLayer = eye;
-            view_info.subresourceRange.layerCount = 1;
-            if (!CheckVk(vkCreateImageView(
-                             state.device, &view_info, nullptr,
-                             &state.image_views[image_index][eye]),
-                         "vkCreateImageView")) {
-                DestroySession();
-                return false;
-            }
-
-            VkImageViewCreateInfo depth_view_info{};
-            depth_view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            depth_view_info.image = state.depth_images[image_index];
-            depth_view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            depth_view_info.format = state.depth_format;
-            depth_view_info.subresourceRange.aspectMask =
-                VK_IMAGE_ASPECT_DEPTH_BIT;
-            depth_view_info.subresourceRange.levelCount = 1;
-            depth_view_info.subresourceRange.baseArrayLayer = eye;
-            depth_view_info.subresourceRange.layerCount = 1;
-            if (!CheckVk(vkCreateImageView(
-                             state.device, &depth_view_info, nullptr,
-                             &state.depth_views[image_index][eye]),
-                         "vkCreateImageView(depth)")) {
-                DestroySession();
-                return false;
-            }
-
-            const std::array framebuffer_attachments{
-                state.image_views[image_index][eye],
-                state.depth_views[image_index][eye],
-            };
-            VkFramebufferCreateInfo framebuffer_info{};
-            framebuffer_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-            framebuffer_info.renderPass = state.render_pass;
-            framebuffer_info.attachmentCount = framebuffer_attachments.size();
-            framebuffer_info.pAttachments = framebuffer_attachments.data();
-            framebuffer_info.width = state.width;
-            framebuffer_info.height = state.height;
-            framebuffer_info.layers = 1;
-            if (!CheckVk(vkCreateFramebuffer(
-                             state.device, &framebuffer_info, nullptr,
-                             &state.framebuffers[image_index][eye]),
-                         "vkCreateFramebuffer")) {
-                DestroySession();
-                return false;
-            }
-        }
-
-        VkFenceCreateInfo fence_info{};
-        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fence_info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        if (!CheckVk(vkCreateFence(state.device, &fence_info, nullptr,
-                                   &state.fences[image_index]),
-                     "vkCreateFence")) {
-            DestroySession();
-            return false;
-        }
+    if(state.swapchain_images.size()>kSceneFrameSlots){
+        HPVR_LOGE("[hpvr.quest.session] status=TOO_MANY_SWAPCHAIN_IMAGES count=%zu",state.swapchain_images.size());
+        DestroySession();return false;
     }
 
     if (!state.scene_load_future.valid() &&
         !state.scene.CreateGpu(state.physical_device, state.device, state.queue,
-                               state.queue_family, state.render_pass,state.width,state.height,state.color_format,state.depth_format,
-                               static_cast<unsigned>(state.swapchain_images.size()))) {
+                               state.queue_family, state.render_pass,state.width,state.height,
+                               EyeWidth(state,kLargestRenderScale),EyeHeight(state,kLargestRenderScale),
+                               state.color_format,state.depth_format,kSceneFrameSlots)) {
         HPVR_LOGE("[hpvr.quest.session] status=SCENE_GPU_FAILED");
         DestroySession();
         return false;
@@ -1636,7 +1479,7 @@ bool XrVulkanSmoke::CreateSession() {
         "[hpvr.quest.session] status=CREATED width=%u height=%u images=%u "
         "array_layers=%u format=%d depth_format=%d scene=%s characters=%u "
         "animation_frames=%u",
-        state.width, state.height, image_count, kViewCount,
+        state.width, state.height, static_cast<unsigned>(state.swapchain_images.size()), kViewCount,
         static_cast<int>(state.color_format),
         static_cast<int>(state.depth_format),
         state.scene.IsGpuReady() ? "HOGWARTS" : "WARNER_LOADING",
@@ -1665,65 +1508,30 @@ void XrVulkanSmoke::DestroySession() {
                 vkDestroyFence(state.device, fence, nullptr);
             }
         }
-        for (const auto& eye_framebuffers : state.framebuffers) {
-            for (const VkFramebuffer framebuffer : eye_framebuffers) {
-                if (framebuffer != VK_NULL_HANDLE) {
-                    vkDestroyFramebuffer(state.device, framebuffer, nullptr);
-                }
-            }
-        }
-        for (const auto& eye_views : state.image_views) {
-            for (const VkImageView view : eye_views) {
-                if (view != VK_NULL_HANDLE) {
-                    vkDestroyImageView(state.device, view, nullptr);
-                }
-            }
-        }
-        for (const auto& eye_views : state.depth_views) {
-            for (const VkImageView view : eye_views) {
-                if (view != VK_NULL_HANDLE) {
-                    vkDestroyImageView(state.device, view, nullptr);
-                }
-            }
-        }
-        for (const VkImage image : state.depth_images) {
-            if (image != VK_NULL_HANDLE) {
-                vkDestroyImage(state.device, image, nullptr);
-            }
-        }
-        for (const VkDeviceMemory memory : state.depth_memories) {
-            if (memory != VK_NULL_HANDLE) {
-                vkFreeMemory(state.device, memory, nullptr);
-            }
-        }
+        for(const VkCommandPool pool:state.frame_pools)if(pool!=VK_NULL_HANDLE)vkDestroyCommandPool(state.device,pool,nullptr);
+        DestroyEyeTargets(state.device,state);
         if (state.command_pool != VK_NULL_HANDLE) {
             vkDestroyCommandPool(state.device, state.command_pool, nullptr);
         }
         if (state.render_pass != VK_NULL_HANDLE) {
             vkDestroyRenderPass(state.device, state.render_pass, nullptr);
         }
-        if(state.overlay_pass)vkDestroyRenderPass(state.device,state.overlay_pass,nullptr);
+        for(const VkRenderPass pass:{state.overlay_pass,state.render_pass_drop,state.overlay_pass_drop})
+            if(pass!=VK_NULL_HANDLE)vkDestroyRenderPass(state.device,pass,nullptr);
     }
     DestroyInputSpaces(state);
     state.fences.clear();
-    state.framebuffers.clear();
-    state.image_views.clear();
-    state.depth_views.clear();
-    state.depth_images.clear();
-    state.depth_memories.clear();
     state.command_buffers.clear();
-    state.swapchain_images.clear();
+    state.frame_pools.clear();
+    state.frame_buffers.clear();
+    state.eye_size={};
     state.command_pool = VK_NULL_HANDLE;
-    state.render_pass = VK_NULL_HANDLE;
-    state.overlay_pass = VK_NULL_HANDLE;
+    state.render_pass = state.render_pass_drop = VK_NULL_HANDLE;
+    state.overlay_pass = state.overlay_pass_drop = VK_NULL_HANDLE;
 
     if(state.startup_swapchain){xrDestroySwapchain(state.startup_swapchain);state.startup_swapchain=XR_NULL_HANDLE;}
     if(state.loading_icon_swapchain){xrDestroySwapchain(state.loading_icon_swapchain);state.loading_icon_swapchain=XR_NULL_HANDLE;}
     if(state.startup_space){xrDestroySpace(state.startup_space);state.startup_space=XR_NULL_HANDLE;}
-    if (state.swapchain != XR_NULL_HANDLE) {
-        xrDestroySwapchain(state.swapchain);
-        state.swapchain = XR_NULL_HANDLE;
-    }
     if (state.local_space != XR_NULL_HANDLE) {
         xrDestroySpace(state.local_space);
         state.local_space = XR_NULL_HANDLE;
@@ -1736,8 +1544,6 @@ void XrVulkanSmoke::DestroySession() {
     DestroyInputActions(state);
     state.color_format = VK_FORMAT_UNDEFINED;
     state.depth_format = VK_FORMAT_UNDEFINED;
-    state.width = 0;
-    state.height = 0;
 }
 
 void XrVulkanSmoke::Destroy() {
@@ -1791,7 +1597,7 @@ bool XrVulkanSmoke::PollEvents(bool* exit_requested) {
             }
             if(changed.state!=XR_SESSION_STATE_FOCUSED){
                 state.last_predicted_time=0;state.rebase_head=state.have_world_head;
-                state.recenter_chord.Reset();
+                state.recenter_chord.Reset();vrmenu::ForgetPresses(state);
                 state.gesture->Reset();state.scene.SetWandDrawing(false);
             }
             state.session_state = changed.state;
@@ -1851,6 +1657,7 @@ bool XrVulkanSmoke::RenderFrame() {
         return true;
     }
     const bool scene_visible=!state.scene_load_future.valid()&&state.scene.IsGpuReady();
+    FollowRenderScale(state);
 
     XrFrameWaitInfo wait_info{};
     wait_info.type = XR_TYPE_FRAME_WAIT_INFO;
@@ -1862,6 +1669,9 @@ bool XrVulkanSmoke::RenderFrame() {
     }
     XrFrameBeginInfo begin_info{};
     const double cpu_start=ThreadMs();
+    const double step_start=WallMs();
+    state.peaks.Frame(step_start);
+    PerfSwitchFrame();
     begin_info.type = XR_TYPE_FRAME_BEGIN_INFO;
     if (!CheckXr(xrBeginFrame(state.session, &begin_info), "xrBeginFrame")) {
         return false;
@@ -1891,7 +1701,8 @@ bool XrVulkanSmoke::RenderFrame() {
                               XR_VIEW_STATE_POSITION_VALID_BIT) != 0 &&
                              (view_state.viewStateFlags &
                               XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0;
-    const bool tracking_active=submit_projection&&state.session_state==XR_SESSION_STATE_FOCUSED&&
+    const bool session_focused=state.session_state==XR_SESSION_STATE_FOCUSED;
+    const bool tracking_active=submit_projection&&session_focused&&
         (view_state.viewStateFlags&XR_VIEW_STATE_POSITION_TRACKED_BIT)&&
         (view_state.viewStateFlags&XR_VIEW_STATE_ORIENTATION_TRACKED_BIT);
     if(state.local_space_change_time!=0&&frame_state.predictedDisplayTime>=state.local_space_change_time){
@@ -1977,11 +1788,14 @@ bool XrVulkanSmoke::RenderFrame() {
 #endif
         ViewPose menu_head{};
         if(tracking_active&&input_ok && state.locomotion.MapPose(head_pose,&menu_head)){
+            const bool was_vr_menu=state.scene.VrMenuOpen();
             if(state.vr_menu_requested)state.scene.ToggleVrMenu();
             const bool was_menu=state.scene.IsFrontEndVisible();
             if(!cast_held)state.ui_trigger_consumed=false;
             state.scene.UpdateFrontEnd(locomotion_input,cast_held&&!state.ui_trigger_consumed,state.back_held,menu_head,
-                state.locomotion.yaw_radians());
+                state.locomotion.yaw_radians(),&state.menu.sample);
+            if(state.scene.TakeRecenterRequest())state.menu.recenter=true;
+            if(was_vr_menu||state.scene.VrMenuOpen())vrmenu::KeepFromGame(state,&locomotion_input,&cast_held);
             if(cast_held&&was_menu&&!state.scene.IsFrontEndVisible())state.ui_trigger_consumed=true;
             if(state.ui_trigger_consumed)cast_held=false;
             std::array<float,3> restored{};float restored_yaw=0;
@@ -2591,6 +2405,7 @@ bool XrVulkanSmoke::RenderFrame() {
         }
     }
 
+    state.peaks.step=std::max(state.peaks.step,WallMs()-step_start);
     std::uint32_t image_index = 0;
     bool image_acquired = false;
     bool image_waited = false;
@@ -2614,7 +2429,8 @@ bool XrVulkanSmoke::RenderFrame() {
         frame_error = frame_error || !submit_projection;
     }
 
-    const auto vr=state.scene.IsGpuReady()?state.scene.GetVrSettings():VrSettings{};
+    auto vr=state.scene.IsGpuReady()?state.scene.GetVrSettings():VrSettings{};
+    vr.render_scale=HPVR_PERF_SWITCH("scale",vr.render_scale);
     if(state.requested_gpu_boost!=int(vr.gpu_boost)&&
        (state.session_state==XR_SESSION_STATE_FOCUSED||state.session_state==XR_SESSION_STATE_VISIBLE)){
         state.requested_gpu_boost=int(vr.gpu_boost);
@@ -2623,16 +2439,21 @@ bool XrVulkanSmoke::RenderFrame() {
         HPVR_LOGI("[hpvr.quest.gpu_boost] enabled=%d level=%d result=%d thermal_policy=RUNTIME",int(vr.gpu_boost),int(level),int(result));
     }
     if(state.scene.IsGpuReady())state.scene.SetSupportedRefreshRates(state.refresh_rates);
-    if(state.scene.IsGpuReady()&&state.request_refresh&&vr.refresh_rate!=state.requested_refresh&&
+    const int refresh_rate=HPVR_PERF_SWITCH("hz",vr.refresh_rate);
+    if(state.scene.IsGpuReady()&&state.request_refresh&&refresh_rate!=state.requested_refresh&&
        (state.session_state==XR_SESSION_STATE_FOCUSED||state.session_state==XR_SESSION_STATE_VISIBLE)){
-        state.requested_refresh=vr.refresh_rate;
-        if(std::ranges::find(state.refresh_rates,vr.refresh_rate)!=state.refresh_rates.end()){
-            const auto result=state.request_refresh(state.session,static_cast<float>(vr.refresh_rate));
-            HPVR_LOGI("[hpvr.quest.refresh] requested=%d result=%d",vr.refresh_rate,static_cast<int>(result));
-        }else HPVR_LOGI("[hpvr.quest.refresh] requested=%d status=UNSUPPORTED_KEEP_RUNTIME",vr.refresh_rate);
+        state.requested_refresh=refresh_rate;
+        if(std::ranges::find(state.refresh_rates,refresh_rate)!=state.refresh_rates.end()){
+            const auto result=state.request_refresh(state.session,static_cast<float>(refresh_rate));
+            HPVR_LOGI("[hpvr.quest.refresh] requested=%d result=%d",refresh_rate,static_cast<int>(result));
+        }else HPVR_LOGI("[hpvr.quest.refresh] requested=%d status=UNSUPPORTED_KEEP_RUNTIME",refresh_rate);
     }
     const unsigned render_width=VrRenderExtent(state.recommended_width,vr.render_scale,state.width);
     const unsigned render_height=VrRenderExtent(state.recommended_height,vr.render_scale,state.height);
+    const bool own_pool=HPVR_PERF_SWITCH("cmdpool",1)!=0;
+    // The GPU starts on the left eye while the right one is still being recorded. Off: no gain on the Quest 3.
+    const bool left_first=HPVR_PERF_SWITCH("early",0)!=0;
+    const bool drop_depth=HPVR_PERF_SWITCH("depthdrop",1)!=0;
     if (submit_projection && image_index >= state.command_buffers.size()) {
         HPVR_LOGE("[hpvr.quest.frame] status=INVALID_IMAGE_INDEX index=%u",
                   image_index);
@@ -2642,6 +2463,7 @@ bool XrVulkanSmoke::RenderFrame() {
     if (submit_projection) {
         // The previous frame was handed to the runtime while the GPU still drew it, so that this frame's game step ran
         // beside it. From here on the scene writes the buffers that frame read: it has to be finished first.
+        const double fence_start=WallMs();
         if (state.frame_in_flight >= 0) {
             submit_projection = CheckVk(
                 vkWaitForFences(state.device, 1, &state.fences[static_cast<std::size_t>(state.frame_in_flight)], VK_TRUE, UINT64_MAX),
@@ -2666,13 +2488,21 @@ bool XrVulkanSmoke::RenderFrame() {
         submit_projection = submit_projection &&
             CheckVk(vkWaitForFences(state.device, 1, &fence, VK_TRUE, UINT64_MAX),
                     "vkWaitForFences") &&
-            CheckVk(vkResetCommandBuffer(state.command_buffers[image_index], 0),
-                    "vkResetCommandBuffer");
+            (own_pool?CheckVk(vkResetCommandPool(state.device,state.frame_pools[image_index],0),"vkResetCommandPool"):
+                CheckVk(vkResetCommandBuffer(state.command_buffers[image_index][0], 0),
+                        "vkResetCommandBuffer")&&
+                CheckVk(vkResetCommandBuffer(state.command_buffers[image_index][1], 0),
+                        "vkResetCommandBuffer"));
+        state.peaks.fence=std::max(state.peaks.fence,WallMs()-fence_start);
         frame_error = frame_error || !submit_projection;
     }
     if (submit_projection) {
-        VkCommandBuffer command_buffer = state.command_buffers[image_index];
-        if(scene_visible)state.scene.PrepareReflections(view_projections[0],render_width,render_height,tracking_active);
+        const auto& commands=own_pool?state.frame_buffers[image_index]:state.command_buffers[image_index];
+        VkCommandBuffer command_buffer = commands[0];
+        bool left_submitted=false;
+        const double record_start=WallMs();
+        std::array<DrawCount,2> eye_draws{};
+        if(scene_visible)state.scene.PrepareReflections(view_projections,render_width,render_height,tracking_active);
         VkCommandBufferBeginInfo command_begin{};
         command_begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         command_begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2698,7 +2528,9 @@ bool XrVulkanSmoke::RenderFrame() {
         for (std::uint32_t eye = 0; submit_projection && eye < kViewCount;
              ++eye) {
             const double eye_cpu_start=ThreadMs();
+            const DrawCount draws_before=recorded_draws;
             if(state.timing_pool)vkCmdWriteTimestamp(command_buffer,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,state.timing_pool,eye*2);
+            if(scene_visible&&eye==0)state.scene.RecordReflections(command_buffer,view_projections);
             if(scene_visible)state.scene.RecordMirrorCapture(command_buffer,view_projections[eye]);
             std::array<VkClearValue, 2> clear_values{};
             clear_values[0].color = clear_color;
@@ -2711,21 +2543,33 @@ bool XrVulkanSmoke::RenderFrame() {
             clear_values[1].depthStencil = {1.0F, 0};
             VkRenderPassBeginInfo render_begin{};
             render_begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-            render_begin.renderPass = state.render_pass;
+            // Only the reflection history reads a finished depth image, and only the left one.
+            render_begin.renderPass = drop_depth&&!DelayReflectionOverlay(clean_history,eye)?state.render_pass_drop:state.render_pass;
             render_begin.framebuffer = state.framebuffers[image_index][eye];
             render_begin.renderArea.extent = {render_width, render_height};
             render_begin.clearValueCount = clear_values.size();
             render_begin.pClearValues = clear_values.data();
             vkCmdBeginRenderPass(command_buffer, &render_begin,
                                  VK_SUBPASS_CONTENTS_INLINE);
-            if(scene_visible){
+            if(scene_visible&&HPVR_PERF_SWITCH("world",1)){
                 state.scene.RecordDraw(command_buffer,render_width,render_height,view_projections[eye],image_index*2U+eye);
-                state.scene.RecordSpellDraw(command_buffer,render_width,render_height,view_projections[eye]);
+                state.scene.RecordSpellDraw(command_buffer,render_width,render_height,view_projections[eye],left_submitted);
             }
             if(!DelayReflectionOverlay(clean_history,eye))draw_overlay(eye);
             vkCmdEndRenderPass(command_buffer);
             if(state.timing_pool)vkCmdWriteTimestamp(command_buffer,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,state.timing_pool,eye*2+1);
+            if(left_first&&eye==0){
+                VkSubmitInfo left{};left.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;left.commandBufferCount=1;left.pCommandBuffers=&command_buffer;
+                // No fence: the one of the frame's second submit also waits for this work.
+                submit_projection=CheckVk(vkEndCommandBuffer(command_buffer),"vkEndCommandBuffer(left)")&&
+                    CheckVk(vkQueueSubmit(state.queue,1,&left,VK_NULL_HANDLE),"vkQueueSubmit(left)");
+                left_submitted=submit_projection;
+                command_buffer=commands[1];
+                submit_projection=submit_projection&&CheckVk(vkBeginCommandBuffer(command_buffer,&command_begin),"vkBeginCommandBuffer(right)");
+                frame_error=frame_error||!submit_projection;
+            }
             eye_cpu_ms[eye]=ThreadMs()-eye_cpu_start;
+            eye_draws[eye]=recorded_draws-draws_before;
         }
         if (submit_projection) {
             if(state.timing_pool)vkCmdWriteTimestamp(command_buffer,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,state.timing_pool,4);
@@ -2736,17 +2580,27 @@ bool XrVulkanSmoke::RenderFrame() {
             if(state.timing_pool)vkCmdWriteTimestamp(command_buffer,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,state.timing_pool,6);
             if(DelayReflectionOverlay(clean_history,0)){
                 const double overlay_cpu_start=ThreadMs();
+                const DrawCount draws_before=recorded_draws;
                 VkRenderPassBeginInfo overlay{};overlay.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-                overlay.renderPass=state.overlay_pass;overlay.framebuffer=state.framebuffers[image_index][0];
+                overlay.renderPass=drop_depth?state.overlay_pass_drop:state.overlay_pass;overlay.framebuffer=state.framebuffers[image_index][0];
                 overlay.renderArea.extent={render_width,render_height};
                 vkCmdBeginRenderPass(command_buffer,&overlay,VK_SUBPASS_CONTENTS_INLINE);
                 draw_overlay(0);vkCmdEndRenderPass(command_buffer);
                 eye_cpu_ms[0]+=ThreadMs()-overlay_cpu_start;
+                eye_draws[0]+=recorded_draws-draws_before;
             }
             if(state.timing_pool)vkCmdWriteTimestamp(command_buffer,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,state.timing_pool,7);
             for(unsigned eye=0;eye<2;++eye)Smooth(state.performance.cpu_eye[eye],eye_cpu_ms[eye]);
             submit_projection = CheckVk(vkEndCommandBuffer(command_buffer),
                                         "vkEndCommandBuffer");
+            state.peaks.record=std::max(state.peaks.record,WallMs()-record_start);
+            state.peaks.Draws(eye_draws);
+#ifdef HPVR_BENCH_COMMANDS
+            // Every 90 frames, like the pose line: in lockstep both lines are the same in every run.
+            if(static unsigned count_calls=0;scene_visible&&(count_calls++%90U)==0U)
+                HPVR_LOGI("[hpvr.bench.count] draws=%u,%u vertices=%llu,%llu",eye_draws[0].draws,eye_draws[1].draws,
+                    static_cast<unsigned long long>(eye_draws[0].vertices),static_cast<unsigned long long>(eye_draws[1].vertices));
+#endif
             frame_error = frame_error || !submit_projection;
         }
         if (submit_projection) {
@@ -2755,6 +2609,7 @@ bool XrVulkanSmoke::RenderFrame() {
             submit_info.commandBufferCount = 1;
             submit_info.pCommandBuffers = &command_buffer;
             Smooth(state.performance.cpu_ms,ThreadMs()-cpu_start);
+            const double submit_start=WallMs();
             submit_projection =
                 CheckVk(vkResetFences(state.device, 1,
                                       &state.fences[image_index]),
@@ -2762,12 +2617,15 @@ bool XrVulkanSmoke::RenderFrame() {
                 CheckVk(vkQueueSubmit(state.queue, 1, &submit_info,
                                       state.fences[image_index]),
                         "vkQueueSubmit");
+            state.peaks.submit=std::max(state.peaks.submit,WallMs()-submit_start);
             if(submit_projection){
                 state.frame_in_flight=static_cast<int>(image_index);
                 state.frame_in_flight_history=scene_visible&&state.scene.ReflectionCaptureEnabled();
             }
             frame_error = frame_error || !submit_projection;
         }
+        // The left eye runs without a fence of its own when the rest of the frame did not follow it.
+        if(left_submitted&&!submit_projection)(void)CheckVk(vkQueueWaitIdle(state.queue),"vkQueueWaitIdle(left)");
     }
 
     if (image_waited) {
@@ -2858,8 +2716,10 @@ bool XrVulkanSmoke::RenderFrame() {
                 }
             }
             state.frame_in_flight_performance=true;
-            HPVR_LOGI("[hpvr.quest.perf] fps=%.1f cpu_ms=%.2f gpu_ms=%.2f left_gpu_ms=%.2f right_gpu_ms=%.2f copy_gpu_ms=%.2f cpu_util=%.1f gpu_util=%.1f scale=%d extent=%ux%u",p.fps,p.cpu_ms,p.gpu_ms,p.gpu_eye[0],p.gpu_eye[1],p.copy_ms,p.cpu_util,p.gpu_util,p.scale,p.width,p.height);
-            state.perf_start=now;state.perf_frames=0;
+            HPVR_LOGI("[hpvr.quest.perf] fps=%.1f cpu_ms=%.2f gpu_ms=%.2f left_gpu_ms=%.2f right_gpu_ms=%.2f copy_gpu_ms=%.2f cpu_util=%.1f gpu_util=%.1f scale=%d extent=%ux%u"
+                " frame_max=%.2f step_max=%.2f fence_max=%.2f record_max=%.2f submit_max=%.2f draws=%u,%u",p.fps,p.cpu_ms,p.gpu_ms,p.gpu_eye[0],p.gpu_eye[1],p.copy_ms,p.cpu_util,p.gpu_util,p.scale,p.width,p.height,
+                state.peaks.frame,state.peaks.step,state.peaks.fence,state.peaks.record,state.peaks.submit,state.peaks.draws[0],state.peaks.draws[1]);
+            state.perf_start=now;state.perf_frames=0;state.peaks.Clear();
         }
         if (state.submitted_frames == 1 ||
             state.submitted_frames % 300 == 0) {

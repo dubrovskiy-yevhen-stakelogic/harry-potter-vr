@@ -50,6 +50,7 @@ struct AAudioStreamStruct {
     std::condition_variable ring_ready;
     std::deque<int16_t> ring;  // input only, interleaved samples
     std::atomic<aaudio_result_t> error{AAUDIO_OK};
+    int64_t lockstep_ns = 0;  // AdvanceBenchAudio
 };
 
 namespace {
@@ -158,6 +159,24 @@ struct Endpoint {
         return true;
     }
 };
+
+#ifdef HPVR_DEVELOPER_MAPS
+// Picture tests (XRSIM_LOCKSTEP=1, tools/deskbench): speech ends and subtitles leave by the position of the sound, so
+// with a virtual clock the sound has to follow that clock too. No device then: AdvanceBenchAudio pulls the samples.
+std::mutex g_lockstep_mutex;
+std::vector<AAudioStream*> g_lockstep_streams;
+bool LockstepAudio() {
+    static const bool on = [] {
+        char value[8]{};
+        return GetEnvironmentVariableA("XRSIM_LOCKSTEP", value, sizeof(value)) > 0 && value[0] == '1';
+    }();
+    return on;
+}
+void RemoveLockstepStream(AAudioStream* stream) {
+    std::lock_guard lock(g_lockstep_mutex);
+    std::erase(g_lockstep_streams, stream);
+}
+#endif
 
 void RunStream(AAudioStream* stream) {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -270,6 +289,26 @@ void RunStream(AAudioStream* stream) {
 
 }  // namespace
 
+#ifdef HPVR_DEVELOPER_MAPS
+namespace hpvr::pcvr {
+void AdvanceBenchAudio(int64_t nanoseconds) {
+    if (!LockstepAudio() || nanoseconds <= 0) return;
+    std::lock_guard lock(g_lockstep_mutex);
+    static std::vector<int16_t> scratch;
+    for (AAudioStream* stream : g_lockstep_streams) {
+        if (!stream->running.load() || stream->config.callback == nullptr) continue;
+        // Whole frames up to the new time; the rest of a frame is carried over in lockstep_ns.
+        stream->lockstep_ns += nanoseconds;
+        const int64_t frames = stream->lockstep_ns * stream->config.sample_rate / 1000000000LL - stream->frames_written.load();
+        if (frames <= 0) continue;
+        scratch.resize(static_cast<std::size_t>(frames * stream->config.channel_count));
+        stream->config.callback(stream, stream->config.user_data, scratch.data(), static_cast<int32_t>(frames));
+        stream->frames_written.fetch_add(frames, std::memory_order_relaxed);
+    }
+}
+}  // namespace hpvr::pcvr
+#endif
+
 extern "C" {
 
 aaudio_result_t AAudio_createStreamBuilder(AAudioStreamBuilder** builder) {
@@ -309,12 +348,24 @@ aaudio_result_t AAudioStream_requestStart(AAudioStream* stream) {
     if (stream == nullptr) return AAUDIO_ERROR_NULL;
     if (stream->running.exchange(true)) return AAUDIO_OK;
     if (stream->worker.joinable()) stream->worker.join();
+#ifdef HPVR_DEVELOPER_MAPS
+    if (LockstepAudio()) {  // a microphone stays silent
+        if (stream->config.direction == AAUDIO_DIRECTION_OUTPUT) {
+            std::lock_guard lock(g_lockstep_mutex);
+            g_lockstep_streams.push_back(stream);
+        }
+        return AAUDIO_OK;
+    }
+#endif
     stream->worker = std::thread(RunStream, stream);
     return AAUDIO_OK;
 }
 aaudio_result_t AAudioStream_requestStop(AAudioStream* stream) {
     if (stream == nullptr) return AAUDIO_ERROR_NULL;
     stream->running.store(false);
+#ifdef HPVR_DEVELOPER_MAPS
+    RemoveLockstepStream(stream);
+#endif
     stream->ring_ready.notify_all();
     if (stream->worker.joinable() && stream->worker.get_id() != std::this_thread::get_id())
         stream->worker.join();

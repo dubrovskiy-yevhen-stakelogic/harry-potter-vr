@@ -2,7 +2,6 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -30,7 +29,6 @@ std::string Record(const char* magic,const std::string& fields){
     std::replace(spaced.begin(),spaced.end(),':',' ');
     return std::string(magic)+" "+spaced+" "+std::to_string(Checksum(fields));
 }
-void Press(QuestFrontEnd& front){front.Input(0,false,false);front.Input(0,true,false);}
 std::string TextAt(const QuestFrontEnd& front,float y,float minimum_x=0){
     std::string result;
     for(const auto& quad:front.Quads())if(quad.texture==front.assets.font&&std::abs(quad.y-y)<.01F&&quad.x>=minimum_x){
@@ -196,124 +194,8 @@ int main(){try{
           fallback.casting_mode==CastingMode::Gesture&&fallback.refresh_rate==120,
           "newer VR5 bank cannot inherit hints from an older VR6 bank");
 
-    QuestFrontEnd front;front.saves=temporary.path/"frontend"/"saves";
-    front.assets.font=123;front.assets.white=124;front.BeginGame();front.ToggleVrMenu();
-    Check(front.VrPanel()&&front.WorldVisible()&&!front.PausesWorld()&&!front.PausesAudio(),"VR menu remains an unpaused in-world panel");
-    front.selection=5;
-    Press(front);Check(front.vr.casting_mode==CastingMode::VisibleGesture,"classic cycles to visible gesture");
-    Press(front);Check(front.vr.casting_mode==CastingMode::Gesture,"visible cycles to gesture");
-    Press(front);Check(front.vr.casting_mode==CastingMode::Classic,"gesture cycles to classic");
-    front.Input(0,false,false,0);front.Input(0,false,false,-1);
-    Check(front.vr.casting_mode==CastingMode::Gesture,"left adjustment cycles backwards");
-    front.Input(0,false,false,-1);Check(front.vr.casting_mode==CastingMode::Gesture,"held adjustment does not repeat");
-    for(int mode=0;mode<3;++mode){
-        front.vr.casting_mode=static_cast<CastingMode>(mode);front.vr.voice_cast=false;front.selection=7;
-        Press(front);Check(front.vr.voice_cast&&front.vr.casting_mode==static_cast<CastingMode>(mode),"voice enables without changing wand mode");
-        const auto read=ReadVrSettings(front.saves.parent_path());
-        Check(read.voice_cast&&read.casting_mode==front.vr.casting_mode,"voice option persists immediately");
-        Press(front);Check(!front.vr.voice_cast,"voice disables independently");
-    }
-    for(bool voice:{false,true}){
-        front.vr.voice_cast=voice;front.vr.voice_hints=false;front.selection=8;
-        const auto mode=front.vr.casting_mode;
-        Press(front);
-        Check(front.vr.voice_hints&&front.vr.voice_cast==voice&&front.vr.casting_mode==mode,
-              "hints enable independently of voice and wand mode");
-        const auto read=ReadVrSettings(front.saves.parent_path());
-        Check(read.voice_hints&&read.voice_cast==voice&&read.casting_mode==mode,"hint option persists immediately");
-        Press(front);Check(!front.vr.voice_hints&&front.vr.voice_cast==voice,"hints disable without changing voice");
-    }
-    std::set<std::string> draw_keys;
-    for(int mode=0;mode<3;++mode)for(bool voice:{false,true})for(bool hints:{false,true}){
-        front.vr.casting_mode=static_cast<CastingMode>(mode);front.vr.voice_cast=voice;front.vr.voice_hints=hints;front.selection=5;
-        Check(draw_keys.insert(front.DrawKey()).second,"each casting/voice/hint combination has distinct geometry key");
-        Check(TextAt(front,VrMenuRowY(5),400)==(mode==0?"CLASSIC":mode==1?"VISIBLEGESTURE":"GESTURE"),"casting label matches mode");
-        Check(TextAt(front,VrMenuRowY(7),400)==(voice?"ON":"OFF"),"voice label matches toggle");
-        Check(TextAt(front,VrMenuRowY(8),400)==(hints?"ON":"OFF"),"hint label matches toggle");
-        for(const auto& quad:front.Quads())Check(quad.x>=0&&quad.y>=0&&quad.x+quad.w<=640&&quad.y+quad.h<=480,"VR menu geometry fits panel");
-    }
-    Check(front.VrValueQuads(175,true).front().y==VrMenuRowY(0)&&front.VrValueQuads(30,false).front().y==VrMenuRowY(1)&&
-          front.VrRefreshQuads(90).front().y==VrMenuRowY(6),"live numeric overlays align with compact rows");
-    front.selection=kVrTurningRow;front.vr.turning_mode=TurningMode::Snap;
-    front.selection=kVrGpuBoostRow;front.vr.gpu_boost=true;Press(front);
-    Check(!front.vr.gpu_boost&&!ReadVrSettings(front.saves.parent_path()).gpu_boost,"GPU boost disables and saves live");
-    Check(front.VrGpuBoostQuads(false).size()==3&&front.VrGpuBoostQuads(true).size()==2,"both boost value overlays are available");
-    front.selection=kVrTurningRow;
-    const auto turn_key=front.DrawKey();Press(front);
-    Check(front.vr.turning_mode==TurningMode::Smooth&&ReadVrSettings(front.saves.parent_path()).turning_mode==TurningMode::Smooth,
-          "smooth turning enables and saves immediately");
-    Check(front.DrawKey()==turn_key,"turning values use separate overlays without multiplying baked menu variants");
-    front.Input(0,true,false);Check(front.vr.turning_mode==TurningMode::Smooth,"held confirm cannot repeatedly toggle turning");
-    Press(front);Check(front.vr.turning_mode==TurningMode::Snap,"turning can return to snap live");
-    front.selection=kVrTurnSpeedRow;front.vr.smooth_turn_speed=90;
-    front.Input(0,false,false);front.Input(0,false,false,-1);
-    Check(front.vr.smooth_turn_speed==60&&ReadVrSettings(front.saves.parent_path()).smooth_turn_speed==60,"left lowers and saves turn speed");
-    front.Input(0,false,false,-1);Check(front.vr.smooth_turn_speed==60,"held speed adjustment cannot repeat");
-    for(unsigned i=0;i<8;++i)Press(front);
-    Check(front.vr.smooth_turn_speed==180,"smooth speed upper bound");
-    for(unsigned i=0;i<8;++i){front.Input(0,false,false);front.Input(0,false,false,-1);}
-    Check(front.vr.smooth_turn_speed==30,"smooth speed lower bound");
-    for(bool smooth:{false,true}){
-        const auto mode=front.VrTurningQuads(smooth);
-        Check(mode.size()==(smooth?6U:4U)&&mode.front().y==VrMenuRowY(kVrTurningRow),"turn-mode overlay aligns with its row");
-        for(const auto& quad:mode)Check(quad.x+quad.w<600&&quad.y+quad.h<VrMenuRowY(kVrTurningRow+1),"turn label fits without overlap");
-    }
-    for(int speed=30;speed<=180;speed+=30)for(const auto& quad:front.VrTurnSpeedQuads(speed))
-        Check(quad.x+quad.w<600&&quad.y==VrMenuRowY(kVrTurnSpeedRow)&&quad.y+quad.h<VrMenuRowY(kVrTurnSpeedRow+1),
-              "every turn speed overlay fits without overlap");
-    front.selection=0;front.Input(0,false,false);front.Input(1,false,false);
-    Check(kVrMenuRowCount==15&&front.selection==14,"selection wraps through all fifteen rows");
-    Press(front);Check(front.screen==FrontScreen::Game,"return row closes VR menu");
-    const auto settings_generation=ReadVrSettings(front.saves.parent_path()).generation;
-    front.page=11;front.progress.page=11;
-    front.ToggleVrMenu();front.selection=kVrControlsRow;Press(front);
-    Check(front.screen==FrontScreen::Controls&&front.controls_page==0&&front.selection==0,"controls opens at basics");
-    Check(front.VrPanel()&&front.FloatingPanel()&&front.WorldVisible()&&!front.PausesWorld()&&!front.PausesAudio(),
-          "controls retains live in-world VR panel behavior");
-    front.Input(0,true,false);Check(front.controls_page==0,"opening trigger cannot skip basics");
-    std::set<std::string> controls_keys;
-    for(unsigned page=0;page<kControlsPageCount;++page){
-        Check(front.controls_page==page&&controls_keys.insert(front.DrawKey()).second,"each controls page has unique prebake key");
-        for(const auto& quad:front.Quads())Check(quad.x>=0&&quad.y>=0&&quad.x+quad.w<=640&&quad.y+quad.h<=480,
-                                              "controls text fits panel");
-        if(page==0)Check(TextAt(front,319)=="RECENTER-CLICKBOTHSTICKSTOGETHER","basics explains recenter chord");
-        if(page==1)Check(TextAt(front,263)=="RELEASETHETRIGGERTOCASTFLIPENDO.","classic describes release to cast");
-        if(page==2){
-            Check(TextAt(front,179)=="HOLDTHERIGHTTRIGGER."&&
-                  TextAt(front,207)=="AIMATAFLIPENDOSYMBOLTOLOCKON."&&
-                  TextAt(front,235)=="DRAWTHEFLIPENDOGESTURE,THENRELEASE.","gesture hold-lock-draw-release sequence");
-            Check(TextAt(front,347)=="INLESSONS,FOLLOWTHESHOWNPATTERN.","lesson precision distinguished from gameplay");
-        }
-        if(page==3)Check(TextAt(front,235)=="SAYITSSPELL:FLIPENDO,ALOHOMORA,"&&
-                         TextAt(front,263)=="WINGARDIUMLEVIOSA,INCENDIOORLUMOS."&&
-                         TextAt(front,291)=="KEEPHOLDINGANDPAUSETOCASTAGAIN."&&
-                         TextAt(front,319)=="EXPERIMENTAL-ONLYTESTEDBYTHEAUTHOR.","voice page names every spell, the repeat and the experimental warning");
-        if(page==4)Check(TextAt(front,207)=="RIGHTSTICKUP/DOWN-ASCEND/DESCEND."&&
-                         TextAt(front,235)=="RELEASETHELEFTSTICKTOBRAKE.","broom controls explain height and braking");
-        if(page==5)Check(TextAt(front,207)=="LOCKSUSEALOHOMORA;BLOCKSUSEWINGARDIUM."&&
-                         TextAt(front,291)=="AFTERLIFTINGABLOCK,HOLDRIGHTTRIGGER."&&
-                         TextAt(front,347)=="RELEASETODROP.VOICECASTKNOWSCHARMSTOO.","charms help explains spell selection, holding and voice casting");
-        Press(front);
-    }
-    Check(front.controls_page==0,"controls next wraps to basics");
-    front.Input(0,false,false);front.Input(0,false,false,-1);
-    Check(front.controls_page==kControlsPageCount-1,"left stick visits previous help page");
-    front.Input(0,false,false,-1);Check(front.controls_page==kControlsPageCount-1,"held stick cannot skip through help");
-    front.Input(0,false,false);front.Input(0,false,true);
-    Check(front.screen==FrontScreen::Vr&&front.selection==kVrControlsRow,"B returns to controls row in settings");
-    front.Input(0,false,true);Check(front.screen==FrontScreen::Vr,"held B cannot close settings too");
-    Check(front.page==11&&front.progress.page==11&&ReadVrSettings(front.saves.parent_path()).generation==settings_generation,
-          "reading controls does not change story position or write settings");
-    Press(front);front.ToggleVrMenu();
-    Check(front.screen==FrontScreen::Game,"VR chord closes controls directly to original game");
-    front.BeginStory(7);front.ToggleVrMenu();front.selection=kVrControlsRow;Press(front);
-    front.Input(0,false,false);front.Input(-1,false,false);
-    front.ToggleVrMenu();
-    Check(front.screen==FrontScreen::Story&&front.page==7,"controls cannot advance underlying story page");
-    front.ShowNotice(false);front.ToggleVrMenu();front.selection=kVrControlsRow;Press(front);
-    Check(front.WorldVisible()&&front.PausesWorld(),"controls opened over welcome retains notice pause");
-    front.ToggleVrMenu();
-    Check(front.screen==FrontScreen::Welcome,"controls closes back to welcome without dismissing it");
+    // The rows of the VR menu: quest_vr_menu_tests.
+    QuestFrontEnd front;front.assets.font=123;front.assets.white=124;front.ShowNotice(false);
     Check(TextAt(front,78)=="VERSION0.9.1-WELCOME"&&TextAt(front,122)=="THEWHOLESTORYISHERE:ALL30LEVELS."&&
           TextAt(front,194)=="ITHASONLYBEENTESTEDBYTHEAUTHOR.","welcome states the version and author-only voice testing");
     for(unsigned map:{0U,1U,2U,3U})for(auto screen:{FrontScreen::Welcome,FrontScreen::ReleaseEnd})for(unsigned row:{0U,1U}){

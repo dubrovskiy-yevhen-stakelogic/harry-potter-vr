@@ -14,7 +14,9 @@ param(
     # Optional prepared sherpa-onnx Windows runtime (defaults to local/neural-voice-dependencies).
     [string]$VoiceRoot,
     # Developer builds only (never packaged): honour --developer-maps / HPVR_DEVELOPER_MAPS=1.
-    [switch]$DeveloperMaps
+    [switch]$DeveloperMaps,
+    # Bench builds only (needs -DeveloperMaps): draw along the headset path.
+    [switch]$BenchQuestDraw
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -53,6 +55,7 @@ $configure = "cmake -S `"$source`" -B `"$build`" -G Ninja -DCMAKE_BUILD_TYPE=$Co
 if ($VoiceRoot) { $configure += " -DHPVR_SHERPA_HOST_ROOT=`"$VoiceRoot`"" }
 # Always pass the value, so a reused build directory never keeps a stale developer setting.
 $configure += " -DHPVR_DEVELOPER_MAPS=$(if ($DeveloperMaps) { 'ON' } else { 'OFF' })"
+$configure += " -DHPVR_BENCH_QUEST_DRAW=$(if ($BenchQuestDraw) { 'ON' } else { 'OFF' })"
 $installer = Split-Path $vswhere
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 $script = Join-Path $build 'build-pcvr.cmd'

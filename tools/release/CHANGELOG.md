@@ -2,17 +2,36 @@
 
 ## 0.9.1
 
-Fixes and better performance. The whole campaign was also completed by automatic runs on a Quest 3, level by level up to the credits.
+Much faster on Quest 3, a new VR menu, and fixes.
+
+**Performance on Quest 3**
+
+- The game now runs at 90 frames per second. Before, the headset never let it go above 72, and heavy scenes fell below that.
+- Drawing a frame takes a bit more than a third of the time it took before. The resolution is the same and no effects were removed. Time of the graphics chip per frame, measured on a Quest 3 in the same places. At 90 frames per second there are 11.1 ms for a frame:
+
+| Level | Before | Now |
+|---|---|---|
+| Hogwarts Introduction | 9.7 ms | 3.7 ms |
+| Charms Training | 11.7 ms | 6.0 ms |
+| Sneak Up to the Tower | 12.0 ms | 3.3 ms |
+| Sneak Down from the Tower | 12.5 ms | 4.0 ms |
+
+- The unmoving parts of each level are now prepared once when the level loads and only the visible parts are drawn. The sky, mirrors, characters and objects are drawn with less work too.
+- Reflections on wooden floors are traced at half the resolution.
+- Checked in 169 places on 27 levels with a still camera: none was below 90 frames per second. With the refresh rate set to 120 Hz in the VR menu, the heavy places of six levels stayed at 119 or more.
+
+**New VR menu**
+
+- **Hold the left Menu button for one second** to open it, also during cutscenes. Hold it again to close it. A short press still pauses the game. On PC, SteamVR may keep this button for itself: hold both grips and press B there, as before.
+- A new look, with pages for the settings, a description of the chosen setting and a speed display that can stay in view while you play.
+- Either stick moves through the menu, the triggers change a value, A selects, B goes back, X and Y turn the pages.
 
 **Fixes**
 
 - Harry no longer gets stuck at the end of a ledge when something beside it stops his step, for example in Sneak Down from the Tower. He slips off and can walk on.
 - Lifts no longer pull Harry down with them, or catch him from below when they pass him. This was most noticeable in the Lumos Challenge.
 - If a lift has moved into the place where Harry would be put back, he is put beside it and no longer faints.
-
-**Performance on Quest 3**
-
-- Heavy scenes run smoother. The slowest moments in the automatic runs, in frames per second: Charms Training from 54 to 70, Fireseed Caves from 55 to 71, Sneak Up to the Tower from 56 to 59 and Sneak Down from the Tower from 53 to 59.
+- Leaving the game on Quest closes it at once. Before, its window could hang for about 15 seconds.
 
 **Other**
 

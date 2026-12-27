@@ -3,6 +3,7 @@
 // wording, cutscene line resolution (ids, <id>, literal text), timing, paging,
 // presenter state and the 640x480 panel layout. argv[1] = owned game root for
 // the hpdialog.int / pickup.int checks.
+#include "vr_menu_test_steps.h"
 #include "hpvr/quest_subtitles.h"
 #include "hpvr/quest_chess_fx.h"
 #include "hpvr/quest_flykeys_scene.h"
@@ -22,7 +23,6 @@ struct Temporary {
     Temporary(){std::filesystem::create_directories(path);}
     ~Temporary(){std::error_code ignored;std::filesystem::remove_all(path,ignored);}
 };
-void Press(QuestFrontEnd& front){front.Input(0,false,false);front.Input(0,true,false);}
 subtitles::Strings Synthetic(){
     subtitles::Strings s;
     s.dialog=flow::ParseIniStrings("[all]\r\nHAG_012=Hello there, Harry!\r\n111DumbledoreInfo1=Welcome to Hogwarts.\r\nRON_001=Bloody hell!\r\n"
@@ -84,27 +84,18 @@ void TestMenu(){
     Temporary t;
     QuestFrontEnd front;front.saves=t.path/"saves";front.assets.font=11;front.assets.white=12;
     front.BeginGame();front.ToggleVrMenu();
-    Check(kVrSubtitlesRow==kVrMenuRowCount-2,"SUBTITLES sits above RETURN");
-    front.selection=kVrSubtitlesRow;const auto key=front.DrawKey();
+    vrmenu_test::SelectRow(front,vrmenu::Row::Subtitles);
     Check(front.vr.subtitles==3,"menu starts at default");
-    Press(front);Check(front.vr.subtitles==4&&ReadVrSettings(t.path).subtitles==4,"trigger cycles and saves");
-    front.Input(0,true,false);Check(front.vr.subtitles==4,"held trigger cannot repeat");
-    front.Input(0,false,false);front.Input(0,false,false,-1);Check(front.vr.subtitles==3,"stick left cycles back");
-    front.Input(0,false,false);for(int i=0;i<3;++i){front.Input(0,false,false);front.Input(0,false,false,-1);}Check(front.vr.subtitles==0,"to OFF");
-    front.Input(0,false,false);front.Input(0,false,false,-1);Check(front.vr.subtitles==4,"wraps to ALL / WORLD");
-    Check(front.DrawKey()==key,"value is an overlay, not a baked menu variant");
+    vrmenu_test::A(front);Check(front.vr.subtitles==4&&ReadVrSettings(t.path).subtitles==4,"A cycles and saves");
+    front.VrInput({.a=true});Check(front.vr.subtitles==4,"a held button cannot repeat");
+    vrmenu_test::Previous(front);Check(front.vr.subtitles==3,"left trigger goes back");
+    for(int i=0;i<3;++i)vrmenu_test::Previous(front);
+    Check(front.vr.subtitles==0,"to OFF");
+    vrmenu_test::Previous(front);Check(front.vr.subtitles==4,"wraps to ALL / WORLD");
     for(int setting=0;setting<subtitles::kSettingCount;++setting){
-        const auto quads=front.VrSubtitleQuads(setting);
-        std::size_t printable=0;for(const char c:subtitles::SettingLabel(setting))printable+=c!=' ';
-        Check(quads.size()==printable,"one quad per printable glyph");
-        for(const auto& q:quads)Check(q.y==VrMenuRowY(kVrSubtitlesRow)&&q.x+q.w<600&&q.y+q.h<VrMenuRowY(kVrSubtitlesRow+1)&&q.texture==11,
-            "value fits its row");
+        front.vr.subtitles=setting;
+        Check(front.VrView().rows[front.selection].value==subtitles::SettingLabel(setting),"the row shows the choice");
     }
-    // 15 rows: the last highlight (y-3, 20 high) ends above the hint lines at 393.
-    Check(VrMenuRowY(kVrMenuRowCount-1)-3+20<=393.5F,"rows stay above the hints");
-    bool label=false;
-    for(const auto& q:front.Quads())label=label||(q.texture==11&&std::abs(q.y-VrMenuRowY(kVrSubtitlesRow))<.01F&&q.x<100);
-    Check(label,"SUBTITLES label drawn on its row");
 }
 
 void TestStrings(){
