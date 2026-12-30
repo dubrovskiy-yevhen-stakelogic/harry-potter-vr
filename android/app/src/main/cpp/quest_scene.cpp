@@ -122,6 +122,7 @@
 #include "hpvr/quest_hogfront2.h"
 #include "hpvr/quest_dungeon.h"
 #include "hpvr/quest_house_points.h"
+#include "hpvr/quest_perfect_skip.h"
 // File scope, before quest_dungeonb_scene.inl is included
 // inside the anonymous namespace.
 #include "hpvr/quest_dungeonb.h"
@@ -8733,7 +8734,7 @@ void QuestScene::RecordWandDraw(
     const std::array<float, 16>& wand_mvp,
     const std::array<float, 4>& color_multiplier) const {
     const State& state = *state_;
-    if (!IsGpuReady() || state.map_id==2 || (state.map_id==kHogwartsReturnMapId&&ReturnCarrying(state.return_duel))||
+    if (!IsGpuReady() || FlownOnBroom(state.map_id) || (state.map_id==kHogwartsReturnMapId&&ReturnCarrying(state.return_duel))||
         (HasFluffyBoss(state.map_id)&&state.fluffy_control.wand_hidden&&state.fx_props.Find("flutemesh").count)) {  // the flute replaces the wand
         return;
     }
@@ -9776,6 +9777,7 @@ void QuestScene::UpdateFrontEnd(const LocomotionInput& input,bool confirm,bool b
     State& state=*state_;auto& front=state.frontend;
     const auto near_level=UseCollisionGrid(state);
     state.last_player=head.position;state.last_yaw=yaw;
+    front.on_broom=FlownOnBroom(state.map_id)&&!IsCutscenePlaying();
     if(state.map_id==2||IsRemChaseMap(state.map_id)||IsFlyKeysMap(state.map_id)){  // shared broom input
         Matrix4 pose{};
         if(BuildRigidTransform(head,&pose)){
@@ -9788,6 +9790,15 @@ void QuestScene::UpdateFrontEnd(const LocomotionInput& input,bool confirm,bool b
             state.broom.boost=flying&&input.sprint;
         }
     }
+#if HPVR_ENABLE_QUIDDITCH_RUNTIME
+    if(HasQuidditchMatch(state.map_id)){
+        Matrix4 pose{};
+        // Looking straight up or down keeps the last heading.
+        if(BuildRigidTransform(head,&pose))if(const float level=std::hypot(pose[8],pose[10]);level>.2F)
+            state.quidditch.head_forward={-pose[8]/level,0,-pose[10]/level};
+        state.quidditch.climb_stick=input.turn_active&&!front.Visible()?input.turn_y:0;
+    }
+#endif
     // The confirm button is the GameBump "hit Malfoy" action.
     if(IsRemChaseMap(state.map_id)&&confirm&&!front.Visible()&&remchase::BumpPromptVisible(state.remchase.chase))
         state.remchase.action_pressed=true;
@@ -9853,6 +9864,7 @@ void QuestScene::UpdateFrontEnd(const LocomotionInput& input,bool confirm,bool b
         SaveCheckpoint();state.audio.StopDialogue();state.audio.SelectMusic(0);break;
     case FrontAction::InterludeNext:InterludeInput(state,false);break;
     case FrontAction::RecenterView:state.recenter_wanted=true;break;
+    case FrontAction::SkipLevel:SkipLevel();break;
     case FrontAction::EndGameNext:EndingInput(state);break;  // folio -> credits -> MAIN
     case FrontAction::SkipScene:
         if(front.screen==FrontScreen::Story&&front.story_interlude)InterludeInput(state,true);
@@ -9977,7 +9989,8 @@ void QuestScene::UpdateBasicCast(const ViewPose& wand,bool tracked,bool held,flo
     }
     if(HasCharmsScene(state.map_id))UpdateCharmsWand(tip,direction,active,held);
     if(HasFluffyBoss(state.map_id)){ // HarryL502 AltFire plays the flute once it replaced the wand
-        state.fluffy_input={tip,tracked&&state.tracking_active&&!state.frontend.Visible(),held};
+        state.fluffy_input={AddVector({model[12],model[13],model[14]},ScaleVector(direction,flute::kHandToMiddle-flute::kHalfLength)),
+            AddVector({model[12],model[13],model[14]},ScaleVector(direction,flute::kHandToMiddle+flute::kHalfLength)),tracked&&state.tracking_active&&!state.frontend.Visible(),held};
         state.fx_props.hand_valid=active;if(active)state.fx_props.hand=model;
         if(state.fluffy.level.flute.equipped){state.basic_cast={};state.aim_actor=0;state.wand_lock_valid=false;
             state.wand_cast_consumed=held;state.wand_was_held=held;state.voice_repeat.Cancel();

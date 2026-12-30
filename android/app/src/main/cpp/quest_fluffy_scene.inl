@@ -146,9 +146,9 @@ struct FluffySceneStep {
     }
     return added;
 }
-// Controller input sampled by UpdateBasicCast for the flute (trigger + tip).
+// Controller input sampled by UpdateBasicCast for the flute (trigger and both ends of the flute).
 struct FluffyFluteInput {
-    std::array<float,3> tip{};
+    std::array<float,3> near_end{},far_end{};
     bool tracked=false,held=false;
 };
 // Retail stops the jump within 1500 uu and the walk while playing; both are

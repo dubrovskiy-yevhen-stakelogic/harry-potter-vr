@@ -4,7 +4,7 @@ An unofficial native VR port of *Harry Potter and the Sorcerer's Stone*
 (PC, 2001). It runs standalone on **Meta Quest 3** and on **PC VR** headsets through
 SteamVR, Meta Quest Link / Air Link or Virtual Desktop.
 
-Version **0.9.1** restores all 30 levels of the game, from the first Hogwarts
+Version **0.9.2** restores all 30 levels of the game, from the first Hogwarts
 tutorial to the final encounter and the credits.
 
 > **Not confirmed yet.** All levels are restored and were checked with automatic runs
@@ -143,7 +143,8 @@ again after the projectile and Harry's incantation finish. Release to change
 targets. It works with voice hints hidden.
 
 **BROOM FLIGHT:** use the left stick to fly, right stick left/right to turn and
-right stick up/down to change height. The mounted view shows the broom and
+right stick up/down to change height. In a Quidditch match the broom flies where
+your right hand points; **QUIDDITCH STEERING** in the VR menu changes that to where you look. The mounted view shows the broom and
 Harry's body without his head. Wand casting is disabled while flying.
 Hoops allow a small VR aiming margin, but you must still fly through them.
 

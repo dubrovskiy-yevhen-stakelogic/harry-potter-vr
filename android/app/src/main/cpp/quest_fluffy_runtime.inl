@@ -7,9 +7,9 @@ bool QuestScene::AdvanceChallengeFluffy(float step,const std::array<float,3>& bo
     if(!s.fluffy.configured)return true;
     const bool cutscene=IsCutscenePlaying();
     const bool held=s.fluffy_input.tracked&&s.fluffy_input.held;
-    // The HMD is the mouth; the controller tip stands in for the flute end.
+    const auto mouth=AddVector(s.last_player,{0,-flute::kEyesToMouth,0});
     const bool near_mouth=s.fluffy_input.tracked&&
-        flute::NearMouth(s.fluffy.level.flute_config,s.fluffy_input.tip,s.last_player,s.fluffy.level.flute.playing);
+        flute::NearMouth(s.fluffy.level.flute_config,s.fluffy_input.near_end,s.fluffy_input.far_end,mouth,s.fluffy.level.flute.playing);
     const auto result=AdvanceFluffyScene(s.fluffy,s.character_draws,c.graph,step,body,held,near_mouth,cutscene,released);
     const auto& f=result.frame;
     // Retail plays these on the head/body actor in Fluffy's room: attenuate by
@@ -34,6 +34,7 @@ bool QuestScene::AdvanceChallengeFluffy(float step,const std::array<float,3>& bo
     s.fluffy_control.wand_hidden=f.wand_hidden;s.fluffy_control.hud_visible=f.hud_visible;s.fluffy_control.hud=f.hud;
     if(f.flute!=flute::Change::None)
         HPVR_LOGI("[hpvr.quest.fluffy.flute] change=%u near_mouth=%d held=%d",static_cast<unsigned>(f.flute),near_mouth?1:0,held?1:0);
+    if(f.flute==flute::Change::Equipped)(void)ShowPrompt(subtitles::kFluteKey,12);
     if(f.blockers_removed||f.collision_off)c.collision_dirty=true;
     if(!f.dispatch.empty()||f.blockers_removed||f.flute==flute::Change::Equipped)c.checkpoint_pending=true;
     for(const auto& tag:f.dispatch)HPVR_LOGI("[hpvr.quest.fluffy] dispatch=%s",tag.c_str());

@@ -1,4 +1,6 @@
 #include "vr_menu_test_steps.h"
+#include "hpvr/quest_cast_permissions.h"
+#include "hpvr/quest_level_select_ui.h"
 #include "hpvr/quest_subtitles.h"
 #include "hpvr/quest_vr_menu_input.h"
 #include <chrono>
@@ -178,10 +180,11 @@ void TestSettings(){
     // The values each setting goes through with the right trigger, then with the left one.
     const std::map<Row,std::vector<std::string>> walk{
         {Row::Turning,{"SNAP","SMOOTH","SNAP"}},{Row::TurnSpeed,{"90 DEG/S","120 DEG/S","150 DEG/S","180 DEG/S","180 DEG/S"}},
+        {Row::MatchSteering,{"RIGHT HAND","LOOK & STICK","RIGHT HAND"}},
         {Row::Casting,{"CLASSIC","VISIBLE GESTURE","GESTURE","CLASSIC"}},{Row::VoiceCast,{"OFF","ON","OFF"}},{Row::VoiceHints,{"OFF","ON","OFF"}},
         {Row::LessonDifficulty,{"RELAXED","ORIGINAL","RELAXED"}},{Row::FloorReflections,{"30%","35%","40%"}},{Row::RenderScale,{"100%","105%","110%"}},
         {Row::RefreshRate,{"90 HZ","120 HZ","120 HZ"}},{Row::GpuBoost,{"ON","OFF","ON"}},{Row::CutsceneCamera,{"HARRY 1ST PERSON","THEATRICAL","HARRY 1ST PERSON"}},
-        {Row::Subtitles,{"ALL / HEAD","ALL / WORLD","OFF","TEXT / HEAD","TEXT / WORLD","ALL / HEAD"}}};
+        {Row::Subtitles,{"ALL / HEAD","ALL / WORLD","OFF","TEXT / HEAD","TEXT / WORLD","ALL / HEAD"}},{Row::UnlockLevels,{"OFF","ON","OFF"}}};
     for(unsigned r=0;r<=static_cast<unsigned>(Row::Close);++r)
         Check(walk.contains(static_cast<Row>(r))==(Kind(static_cast<Row>(r))==RowKind::Option||Kind(static_cast<Row>(r))==RowKind::Number),"every setting is tested");
     for(const auto& [row,values]:walk){
@@ -281,6 +284,50 @@ void TestPages(){
     front.ShowCredits();front.ToggleVrMenu();steps::SelectRow(front,Row::Turning);Check(steps::A(front)==FrontAction::None&&front.vr.turning_mode==TurningMode::Smooth,"works over the credits");
 }
 
+void TestLevels(){
+    using namespace levels;
+    // UNLOCK ALL LEVELS: at once, kept, and back.
+    {
+        Temporary t;auto front=Game(t);OpenLevelSelect(front);
+        const auto startable=[&]{unsigned n=0;for(const auto& map:kQuestMaps)n+=RowStartable(RowStatus(map.id,front.level_ui.unlocks));return n;};
+        const auto before=startable();Check(before<kQuestMaps.size(),"a fresh game has locked levels");
+        front.ToggleVrMenu();steps::SelectRow(front,Row::UnlockLevels);steps::Next(front);front.ToggleVrMenu();
+        Check(front.screen==FrontScreen::Levels&&startable()==kQuestMaps.size(),"every level is open, also on the page behind the menu");
+        OpenLevelSelect(front);Check(startable()==kQuestMaps.size()&&ReadVrSettings(t.path).unlock_levels,"and stays open");
+        front.ToggleVrMenu();steps::SelectRow(front,Row::UnlockLevels);steps::Next(front);front.ToggleVrMenu();
+        Check(startable()==before,"OFF locks them again");
+    }
+    // SKIP THIS LEVEL: two presses, only in a game, not after the last level.
+    Temporary t;auto front=Game(t);front.slot=0;front.progress.phase=2;front.progress.map_id=13;
+    const auto extra=[&]{return front.VrView().extra;};
+    front.ToggleVrMenu();steps::SelectRow(front,Row::SkipLevel);
+    Check(front.SkipTarget()==14&&extra().starts_with("Next: "),"names the next level");
+    Check(steps::A(front)==FrontAction::None&&front.skip_armed&&front.VrPanel()&&extra().starts_with("Press again"),"the first press asks");
+    front.VrInput({.a=true});Check(front.VrPanel(),"a held button does not answer");
+    steps::Press(front,{.left={0,-1}});Check(!front.skip_armed,"moving away takes it back");
+    steps::SelectRow(front,Row::SkipLevel);steps::A(front);front.ToggleVrMenu();front.ToggleVrMenu();Check(!front.skip_armed,"closing too");
+    steps::SelectRow(front,Row::SkipLevel);steps::A(front);
+    Check(steps::A(front)==FrontAction::SkipLevel&&front.screen==FrontScreen::Game,"the second press skips");
+    const auto refused=[&](const char* what){steps::SelectRow(front,Row::SkipLevel);steps::A(front);Check(steps::A(front)==FrontAction::None&&front.VrPanel()&&!front.skip_armed,what);front.ToggleVrMenu();};
+    front.progress.map_id=29;front.ToggleVrMenu();refused("nothing after the last level");
+    front.progress.map_id=13;front.screen=FrontScreen::Main;front.ToggleVrMenu();refused("not from the main menu");
+    front.BeginGame();front.slot=kPracticeSlot;front.ToggleVrMenu();refused("not in the flying practice");
+    // On a broom the menu stops the flight, or it would stay behind in the air.
+    front.BeginGame();front.ToggleVrMenu();Check(!front.PausesWorld()&&front.WorldVisible(),"on foot the world goes on behind the menu");
+    front.on_broom=true;Check(front.PausesWorld()&&front.WorldVisible(),"on a broom it waits, in view");
+    front.ToggleVrMenu();Check(!front.PausesWorld(),"and goes on after closing");front.on_broom=false;
+    // What the next level needs is learned on the way, better results stay.
+    for(unsigned to=1;to<kQuestMaps.size();++to){
+        ProgressSave p;p.lesson_best[0]=60;
+        Check(LearnSkippedLessons(p,to),"a level to go to");
+        const auto start=LevelSelectStart(to);
+        for(unsigned i=0;i<p.lesson_best.size();++i)Check(p.lesson_best[i]==(i==0?60U:start->lesson_best[i]),"the spells of the next level");
+    }
+    for(const unsigned map:{2U,9U,13U,21U,26U})Check(FlownOnBroom(map),"no wand on a broom");
+    unsigned hidden=0;for(const auto& map:kQuestMaps)hidden+=FlownOnBroom(map.id);
+    Check(hidden==5,"the wand stays everywhere else");
+}
+
 void TestDebugger(){
     Temporary t;auto front=Game(t);front.ToggleVrMenu();steps::SelectRow(front,Row::Debugger);steps::A(front);
     Check(front.screen==FrontScreen::Debug&&front.VrView().layout==vrpanel::View::Layout::Debugger,"debugger opens");
@@ -331,6 +378,6 @@ void TestPicture(){
 }
 }
 int main(){try{
-    TestMenuButton();TestNavigation();TestCarry();TestFrames();TestSettings();TestPages();TestDebugger();TestPicture();
+    TestMenuButton();TestNavigation();TestCarry();TestFrames();TestSettings();TestPages();TestLevels();TestDebugger();TestPicture();
     std::cout<<"VR_MENU_TESTS=PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

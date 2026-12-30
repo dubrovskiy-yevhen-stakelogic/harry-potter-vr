@@ -54,7 +54,7 @@ void TestPersistence(){
     }
     {std::ifstream f(t.path/"a"/"vr-settings.1");std::string magic;f>>magic;
      std::ifstream g(t.path/"a"/"vr-settings.0");std::string other;g>>other;
-     Check(magic=="HPVR_VR9"||other=="HPVR_VR9","writes VR9");}
+     Check(magic=="HPVR_VR11"||other=="HPVR_VR11","writes VR11");}
     VrSettings bad;bad.subtitles=5;Check(!WriteVrSettings(t.path/"b",bad),"invalid setting not written");
     // A VR8 bank (written before subtitles) reads with the default.
     VrSettings v;v.subtitles=3;Check(WriteVrSettings(t.path/"c",v),"write");
@@ -62,7 +62,7 @@ void TestPersistence(){
         std::ifstream in(t.path/"c"/("vr-settings."+std::to_string(bank)));std::string line;
         if(!std::getline(in,line))continue;in.close();
         std::istringstream words(line);std::vector<std::string> f;std::string w;while(words>>w)f.push_back(w);
-        Check(f.size()==16&&f[0]=="HPVR_VR9"&&f[14]=="3","VR9 record layout");
+        Check(f.size()==18&&f[0]=="HPVR_VR11"&&f[14]=="3"&&f[15]=="0"&&f[16]=="0","VR11 record layout");
         // Rebuild it as VR8: drop the subtitle field and use the VR8 checksum.
         VrSettings r=ReadVrSettings(t.path/"c");
         std::string v8="HPVR_VR8";for(std::size_t i=1;i<14;++i)v8+=" "+f[i];
@@ -70,6 +70,22 @@ void TestPersistence(){
         std::ofstream out(t.path/"c"/("vr-settings."+std::to_string(bank)),std::ios::trunc);out<<v8<<'\n';out.close();
         const auto read=ReadVrSettings(t.path/"c");
         Check(read.generation==r.generation&&read.subtitles==subtitles::kDefaultSetting,"VR8 bank migrates to the default setting");
+        // A VR9 bank (before the open level select) reads as locked.
+        {
+            std::string old="HPVR_VR9";for(std::size_t i=1;i<15;++i)old+=" "+f[i];
+            auto nine=r;nine.subtitles=3;old+=" "+std::to_string(VrSettingsChecksumV9(nine,r.generation));
+            std::ofstream o9(t.path/"c"/("vr-settings."+std::to_string(bank)),std::ios::trunc);o9<<old<<'\n';o9.close();
+            const auto from9=ReadVrSettings(t.path/"c");
+            Check(from9.generation==r.generation&&from9.subtitles==3&&!from9.unlock_levels,"VR9 bank migrates");
+        }
+        // A VR10 bank (before the steering choice) keeps the open level select.
+        {
+            std::string old="HPVR_VR10";for(std::size_t i=1;i<15;++i)old+=" "+f[i];
+            auto ten=r;ten.subtitles=3;ten.unlock_levels=true;old+=" 1 "+std::to_string(VrSettingsChecksumV10(ten,r.generation));
+            std::ofstream o10(t.path/"c"/("vr-settings."+std::to_string(bank)),std::ios::trunc);o10<<old<<'\n';o10.close();
+            const auto from10=ReadVrSettings(t.path/"c");
+            Check(from10.generation==r.generation&&from10.unlock_levels&&!from10.broom_by_look,"VR10 bank migrates");
+        }
         // A VR9 bank with an out-of-range setting is rejected.
         r.subtitles=7;
         std::string v9="HPVR_VR9";for(std::size_t i=1;i<14;++i)v9+=" "+f[i];
@@ -109,6 +125,7 @@ void TestStrings(){
     Check(subtitles::PromptText(s,"ingame_help_28")=="WRONG WAY!","owned prompt (trimmed)");
     Check(subtitles::PromptText(s,"hit_malfoy_text")=="Pull the trigger to bump Malfoy!","VR wording replaces CONTROL key");
     Check(subtitles::PromptText(s,"INGAME_HELP_25 ")=="Point the wand at a square and pull the trigger","VR chess wording, key folded");
+    for(const auto& prompt:subtitles::kOwnPrompts)Check(subtitles::PromptText({},prompt.key)==prompt.text,"own prompts need no game text");
     Check(subtitles::PromptText(s,"no_such_key").empty(),"missing prompt is empty");
     // Every key the scenes raise has VR wording or owned text.
     for(const auto key:{remchase::kWrongWayKey,remchase::kBumpPromptKey,chess::kHelpPopupKey,flykeys::kCatchPromptKey})

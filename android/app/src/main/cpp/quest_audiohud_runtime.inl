@@ -70,6 +70,11 @@ void QuestScene::AdvanceLevelHud(float seconds){
         s.catch_prompt_shown=shown;
         if(shown)(void)ShowPrompt("catch_snitch_text_02",subtitles::kHeldPromptSeconds);else HidePrompt();
     }
+    if(HasQuidditchMatch(s.map_id)&&s.quidditch.match&&!s.quidditch.hint_shown&&!IsCutscenePlaying()&&!s.frontend.Visible()&&
+        s.quidditch.match->harry_mode()==quidditch::HarryMode::FreeFlight){
+        s.quidditch.hint_shown=true;
+        (void)ShowPrompt(s.frontend.vr.broom_by_look?subtitles::kSteerByLookKey:subtitles::kSteerByHandKey,8);
+    }
 #endif
 }
 

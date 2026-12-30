@@ -113,6 +113,16 @@ inline Vec3 AdvanceBroom(BroomState& state, const BroomInput& input, const Broom
     return input;
 }
 
+// The direction to steer at. The stick beyond its dead zone sets the flight angle in place of the hand's,
+// as in the flying lessons; steering by look alone stays level.
+[[nodiscard]] inline Vec3 SteerDirection(const Vec3& aim, bool level, float climb_stick, float full_stick_degrees) {
+    constexpr float kDeadZone = .2F;
+    const float stick = std::isfinite(climb_stick) ? std::clamp(climb_stick, -1.0F, 1.0F) : 0.0F;
+    if (!Finite(aim) || Length(aim) < 1.0e-5F || (!level && std::abs(stick) <= kDeadZone)) return aim;
+    const float push = std::abs(stick) <= kDeadZone ? 0.0F : (std::abs(stick) - kDeadZone) / (1 - kDeadZone);
+    return DirectionFromYawPitch(YawOf(aim), std::copysign(push, stick) * full_stick_degrees * kPi / 180.0F);
+}
+
 // BroomHarry.Pursue (GameCatch autopilot): steer at the snitch; speed is the
 // snitch's speed x1.0 inside 150 uu, x1.25 inside 300 uu, else x1.9.
 [[nodiscard]] inline float PursueSpeed(float distance, float target_speed) {

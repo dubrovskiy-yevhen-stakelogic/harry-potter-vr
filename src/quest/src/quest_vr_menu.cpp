@@ -1,4 +1,5 @@
 #include "hpvr/quest_frontend.h"
+#include "hpvr/quest_level_select_ui.h"
 #include "hpvr/quest_performance.h"
 #include "hpvr/quest_subtitles.h"
 #include <cmath>
@@ -6,18 +7,19 @@
 namespace hpvr::quest {
 namespace vrmenu {
 const char* Title(Page page){
-    constexpr std::array<const char*,kPageCount> titles{"VR MENU","COMFORT & MOVEMENT","SPELLS & VOICE","GRAPHICS","PERFORMANCE","STORY","CONTROLS"};
+    constexpr std::array<const char*,kPageCount> titles{"VR MENU","COMFORT & MOVEMENT","SPELLS & VOICE","GRAPHICS","PERFORMANCE","STORY & LEVELS","CONTROLS"};
     return titles[static_cast<unsigned>(page)%kPageCount];
 }
 const char* Blurb(Page page){
     constexpr std::array<const char*,kPageCount> blurbs{"","Snap or smooth turning","Casting, voice, lessons","Sharpness, reflections","Refresh rate, frame times",
-        "Cutscenes, subtitles","How to play"};
+        "Cutscenes, subtitles, levels","How to play"};
     return blurbs[static_cast<unsigned>(page)%kPageCount];
 }
 const char* Label(Row row){
     switch(row){
     case Row::Turning:return "TURNING";
     case Row::TurnSpeed:return "TURN SPEED";
+    case Row::MatchSteering:return "QUIDDITCH STEERING";
     case Row::Casting:return "SPELL CASTING";
     case Row::VoiceCast:return "VOICE CAST";
     case Row::VoiceHints:return "VOICE HINTS";
@@ -29,6 +31,8 @@ const char* Label(Row row){
     case Row::Debugger:return "PERFORMANCE DEBUGGER";
     case Row::CutsceneCamera:return "CUTSCENE CAMERA";
     case Row::Subtitles:return "SUBTITLES";
+    case Row::UnlockLevels:return "UNLOCK ALL LEVELS";
+    case Row::SkipLevel:return "SKIP THIS LEVEL";
     case Row::Recenter:return "RECENTER VIEW";
     case Row::Close:return "CLOSE";
     default:break;
@@ -40,6 +44,7 @@ std::string Value(Row row,const VrSettings& v){
     switch(row){
     case Row::Turning:return v.turning_mode==TurningMode::Smooth?"SMOOTH":"SNAP";
     case Row::TurnSpeed:return std::to_string(v.smooth_turn_speed)+" DEG/S";
+    case Row::MatchSteering:return v.broom_by_look?"LOOK & STICK":"RIGHT HAND";
     case Row::Casting:return v.casting_mode==CastingMode::VisibleGesture?"VISIBLE GESTURE":v.casting_mode==CastingMode::Gesture?"GESTURE":"CLASSIC";
     case Row::VoiceCast:return v.voice_cast?"ON":"OFF";
     case Row::VoiceHints:return v.voice_hints?"ON":"OFF";
@@ -50,6 +55,7 @@ std::string Value(Row row,const VrSettings& v){
     case Row::GpuBoost:return v.gpu_boost?"ON":"OFF";
     case Row::CutsceneCamera:return v.first_person_cutscenes?"HARRY 1ST PERSON":"THEATRICAL";
     case Row::Subtitles:return std::string(subtitles::SettingLabel(v.subtitles));
+    case Row::UnlockLevels:return v.unlock_levels?"ON":"OFF";
     default:return {};
     }
 }
@@ -62,6 +68,8 @@ std::string Explain(Row row,const VrSettings& v){
     case Row::Casting:return v.casting_mode==CastingMode::VisibleGesture?"Aim, hold the trigger and draw the spell's sign. The wand shows your line.":
         v.casting_mode==CastingMode::Gesture?"Aim, hold the trigger and draw the spell's sign. No line is shown.":
         "Aim, hold the right trigger and release it. The right spell is chosen for you.";
+    case Row::MatchSteering:return v.broom_by_look?"The broom flies where you look, but stays level. Climb and dive with the right stick.":
+        "The broom flies where your right hand points. The right stick up and down climbs and dives too.";
     case Row::VoiceCast:return "Say the spell while you hold the right trigger. Works with every way of casting.";
     case Row::VoiceHints:return v.voice_cast?"Shows the word to say above the target you aim at.":
         "Shows the word to say above the target you aim at. Needs VOICE CAST.";
@@ -78,6 +86,8 @@ std::string Explain(Row row,const VrSettings& v){
         subtitles::SettingMode(v.subtitles)==subtitles::Mode::All?
             (subtitles::SettingAnchor(v.subtitles)==subtitles::Anchor::World?"Every spoken line. The text stays where it appeared.":"Every spoken line. The text follows your head."):
             (subtitles::SettingAnchor(v.subtitles)==subtitles::Anchor::World?"Prompts and lines without a voice. The text stays where it appeared.":"Prompts and lines without a voice. The text follows your head.");
+    case Row::UnlockLevels:return "Takes the locks off every level in LEVEL SELECT of the main menu.";
+    case Row::SkipLevel:return "Goes on to the next level. This one counts as finished perfectly, with every bean, star and card.";
     case Row::Recenter:return "Turns the game to where you look now. The same as clicking both sticks together.";
     case Row::Close:return "Back to the game. Holding the Menu button does the same.";
     case Row::HelpBasics:return "Walking, turning, jumping and the menus.";
@@ -86,11 +96,11 @@ std::string Explain(Row row,const VrSettings& v){
     case Row::HelpVoice:return "Say the name of the spell.";
     case Row::HelpBroom:return "Flying lessons and Quidditch.";
     case Row::HelpCharms:return "Alohomora, Wingardium Leviosa and the other charms.";
-    case Row::OpenComfort:return "How you turn, and how fast.";
+    case Row::OpenComfort:return "How you turn, how fast, and how you steer the broom in Quidditch.";
     case Row::OpenSpells:return "How you cast spells, voice casting and how strict the lessons are.";
     case Row::OpenGraphics:return "How sharp the picture is, and the reflections on polished floors.";
     case Row::OpenPerformance:return "Refresh rate, graphics power and live frame times.";
-    case Row::OpenStory:return "The camera of the cutscenes, and subtitles.";
+    case Row::OpenStory:return "The camera of the cutscenes, subtitles, and a way past a level you are stuck on.";
     case Row::OpenControls:return "Every button, and every way to cast a spell.";
     }
     return {};
@@ -119,6 +129,7 @@ bool Step(Row row,VrSettings& v,int direction,bool wrap,std::span<const int> rat
     switch(row){
     case Row::Turning:v.turning_mode=v.turning_mode==TurningMode::Snap?TurningMode::Smooth:TurningMode::Snap;return true;
     case Row::TurnSpeed:return number(v.smooth_turn_speed,30,180,30);
+    case Row::MatchSteering:v.broom_by_look=!v.broom_by_look;return true;
     case Row::Casting:v.casting_mode=static_cast<CastingMode>((static_cast<int>(v.casting_mode)+3+direction)%3);return true;
     case Row::VoiceCast:v.voice_cast=!v.voice_cast;return true;
     case Row::VoiceHints:v.voice_hints=!v.voice_hints;return true;
@@ -136,6 +147,7 @@ bool Step(Row row,VrSettings& v,int direction,bool wrap,std::span<const int> rat
     case Row::GpuBoost:v.gpu_boost=!v.gpu_boost;return true;
     case Row::CutsceneCamera:v.first_person_cutscenes=!v.first_person_cutscenes;return true;
     case Row::Subtitles:v.subtitles=subtitles::NextSetting(v.subtitles,direction);return true;
+    case Row::UnlockLevels:v.unlock_levels=!v.unlock_levels;return true;
     default:return false;
     }
 }
@@ -186,13 +198,13 @@ constexpr std::array kVoice{
     HelpLine{"","Voice casting is experimental and only tested by the author."},
     HelpLine{"","It may not understand every voice or accent."}};
 constexpr std::array kBroom{
-    HelpLine{"LEFT STICK","Fly forward, back and sideways."},
+    HelpLine{"LEFT STICK","Fly forward, back and sideways. Let go to brake."},
     HelpLine{"RIGHT STICK","Left and right: turn. Up and down: climb and dive."},
-    HelpLine{"LET GO","Release the left stick to brake."},
-    HelpLine{"B","Brake in a Quidditch match."},
     HelpLine{"HOOPS","Fly through the bright hoops in their order."},
-    HelpLine{"HEAD","Look around freely, it does not steer."},
-    HelpLine{"BOTH STICKS","Click them together to recenter the view."}};
+    HelpLine{"","In a Quidditch match:"},
+    HelpLine{"RIGHT HAND","Point it where you want to fly, or see COMFORT & MOVEMENT."},
+    HelpLine{"TRIGGER, B","Right trigger: faster. B: brake."},
+    HelpLine{"RIGHT GRIP","Close your hand on the Snitch to catch it."}};
 constexpr std::array kCharms{
     HelpLine{"","Finish the lesson to learn a charm."},
     HelpLine{"","Hold the right trigger and aim at the symbol."},
@@ -217,7 +229,7 @@ std::span<const HelpLine> HelpLines(unsigned page){
 void QuestFrontEnd::ToggleVrMenu(){
     if(VrPanel()){screen=vr_return;selection=vr_return_selection;}
     else{
-        debug_pinned=false;vr_return=screen;vr_return_selection=selection;
+        skip_armed=false;debug_pinned=false;vr_return=screen;vr_return_selection=selection;
         // Always the first page, on the group used last.
         screen=FrontScreen::Vr;vr_page=vrmenu::Page::Root;selection=vr_rows[0]<vrmenu::kPageCount-1?vr_rows[0]:0;
         vr_navigation.Arm();
@@ -225,10 +237,16 @@ void QuestFrontEnd::ToggleVrMenu(){
     confirm_down_=back_down_=stick_down_=horizontal_down_=true;
 }
 void QuestFrontEnd::OpenVrPage(vrmenu::Page target){
+    skip_armed=false;
     if(screen==FrontScreen::Vr)vr_rows[static_cast<unsigned>(vr_page)]=selection;
     screen=FrontScreen::Vr;vr_page=target;
     if(target!=vrmenu::Page::Root)vr_rows[0]=static_cast<unsigned>(target)-1U;
     selection=std::min(vr_rows[static_cast<unsigned>(target)],static_cast<unsigned>(vrmenu::Rows(target).size())-1U);
+}
+// The level SKIP THIS LEVEL goes to; 0: nothing to skip here.
+unsigned QuestFrontEnd::SkipTarget()const{
+    if((vr_return!=FrontScreen::Game&&vr_return!=FrontScreen::Pause)||slot>=3||progress.phase<1)return 0;
+    return levels::NextReachableMap(progress.map_id);
 }
 FrontAction QuestFrontEnd::VrInput(const vrmenu::Input& input){
     using vrmenu::Page;using vrmenu::Row;using vrmenu::RowKind;
@@ -264,7 +282,7 @@ FrontAction QuestFrontEnd::VrInput(const vrmenu::Input& input){
     if(event.group){go(event.group);return FrontAction::None;}
     if(event.move){
         selection=(selection+count+static_cast<unsigned>(event.move+int(count)))%count;
-        vr_rows[static_cast<unsigned>(vr_page)]=selection;
+        vr_rows[static_cast<unsigned>(vr_page)]=selection;skip_armed=false;
     }
     const Row row=rows[selection];
     const auto kind=vrmenu::Kind(row);
@@ -273,13 +291,21 @@ FrontAction QuestFrontEnd::VrInput(const vrmenu::Input& input){
         if(kind==RowKind::Group){OpenVrPage(vrmenu::Target(row));return FrontAction::None;}
         if(row==Row::Close){ToggleVrMenu();return FrontAction::Resume;}
         if(row==Row::Recenter)return FrontAction::RecenterView;
+        if(row==Row::SkipLevel){ // the second press skips
+            if(!SkipTarget())return FrontAction::None;
+            if(!std::exchange(skip_armed,!skip_armed))return FrontAction::None;
+            ToggleVrMenu();return FrontAction::SkipLevel;
+        }
         vr_rows[static_cast<unsigned>(vr_page)]=selection;
         if(row==Row::Debugger){debug_pinned=false;screen=FrontScreen::Debug;}
         else{screen=FrontScreen::Controls;controls_page=static_cast<unsigned>(row)-static_cast<unsigned>(Row::HelpBasics);}
         selection=0;return FrontAction::None;
     }
     if(event.confirm?vrmenu::Step(row,vr,1,true,refresh_rates):vrmenu::Step(row,vr,event.step,false,refresh_rates))
+    {
         vr_save_failed=!WriteVrSettings(saves.parent_path(),vr);
+        if(row==Row::UnlockLevels)levels::RefreshLevelUnlocks(*this);
+    }
     return FrontAction::None;
 }
 vrpanel::View QuestFrontEnd::VrView()const{
@@ -331,7 +357,8 @@ vrpanel::View QuestFrontEnd::VrView()const{
         line.serif=vr_page==Page::Root;
         if(line.kind==RowKind::Group){line.house=vrmenu::PageHouse(vrmenu::Target(row));line.value=vrmenu::Blurb(vrmenu::Target(row));}
         else line.value=vrmenu::Value(row,vr);
-        line.idle=vrmenu::Idle(row,vr);
+        line.idle=vrmenu::Idle(row,vr)||(row==Row::SkipLevel&&!SkipTarget());
+        if(row==Row::SkipLevel&&skip_armed)line.value="PRESS AGAIN";
         if(line.kind==RowKind::Number){
             auto less=vr,more=vr;
             line.fill=vrmenu::Fill(row,vr,refresh_rates);
@@ -341,11 +368,15 @@ vrpanel::View QuestFrontEnd::VrView()const{
     }
     const Row row=rows[chosen];const auto kind=vrmenu::Kind(row);
     view.detail=vrmenu::Explain(row,vr);
+    if(row==Row::SkipLevel){
+        if(const auto* next=FindQuestMap(SkipTarget());next&&next->id)view.extra=(skip_armed?"Press again to go to ":"Next: ")+std::string(next->menu_title)+".";
+        else view.extra=vr_return==FrontScreen::Game||vr_return==FrontScreen::Pause?"There is no level after this one.":"Start or continue a game first.";
+    }
     if(vr_save_failed){view.extra="The settings could not be saved. They last until the next level loads.";view.warning=true;}
     else if(vr.voice_cast&&(row==Row::VoiceCast||row==Row::VoiceHints))view.extra=vrmenu::VoiceStatusText(voice_status);
     view.hints.push_back({"STICK","Choose"});
     if(kind==RowKind::Group)view.hints.push_back({"A","Open"});
-    else if(kind==RowKind::Action)view.hints.push_back({"A",row==Row::Close?"Close":row==Row::Recenter?"Recenter":"Open"});
+    else if(kind==RowKind::Action)view.hints.push_back({"A",row==Row::Close?"Close":row==Row::Recenter?"Recenter":row==Row::SkipLevel?"Skip":"Open"});
     else view.hints.push_back({"TRIGGERS","Change"});
     if(vr_has_xy)view.hints.push_back({"X Y","Page"});
     view.hints.push_back({"B",vr_page==Page::Root?"Close":"Back"});

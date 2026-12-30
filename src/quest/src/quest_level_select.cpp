@@ -296,7 +296,7 @@ void RefreshLevelUnlocks(QuestFrontEnd& front){
         if(save.map_id<32)reached|=1U<<save.map_id;
         completed|=save.completed_maps;
     }
-    front.level_ui.unlocks=ComputeLevelUnlocks(reached,completed,front.level_ui.unlocks.unlock_all);
+    front.level_ui.unlocks=ComputeLevelUnlocks(reached,completed,front.vr.unlock_levels);
 }
 
 unsigned CurrentLevelPage(const QuestFrontEnd& front){

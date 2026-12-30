@@ -244,7 +244,14 @@ void Flute(){
     Check(fl::Update(s,c,true,false,false)==fl::Change::None,"VR needs the flute at the mouth");
     Check(fl::Update(s,c,true,true,true)==fl::Change::None,"cutscenes ignore the flute");
     Check(fl::Update(s,c,true,true,false)==fl::Change::Started&&fl::LocomotionLocked(s),"hold to play locks locomotion");
-    Check(fl::NearMouth(c,{0,0,.2F},{0,0,0},true)&&!fl::NearMouth(c,{0,0,.2F},{0,0,0},false),"mouth hysteresis");
+    Check(fl::NearMouth(c,{0,0,.2F},{0,0,.6F},{0,0,0},true)&&!fl::NearMouth(c,{0,0,.2F},{0,0,.6F},{0,0,0},false),"mouth hysteresis");
+    // The hand 15 cm before the mouth, however it is turned: forward as a recorder, back at the face, to the side.
+    for(const f::Vec way:{f::Vec{0,0,-1},f::Vec{0,-.5F,-.866F},f::Vec{0,0,1},f::Vec{1,0,0}}){
+        const f::Vec hand{0,0,-.15F};
+        const auto end=[&](float at){return std::array<float,3>{hand[0]+way[0]*at,hand[1]+way[1]*at,hand[2]+way[2]*at};};
+        Check(fl::NearMouth(c,end(fl::kHandToMiddle-fl::kHalfLength),end(fl::kHandToMiddle+fl::kHalfLength),{0,0,0},false),"any way round plays");
+    }
+    Check(!fl::NearMouth(c,{.2F,-.5F,-.2F},{.2F,-.5F,-.67F},{0,0,0},true),"not from a lowered hand");
     Check(fl::Update(s,c,true,true,true)==fl::Change::Stopped,"a cutscene ends the tune");
     (void)fl::Update(s,c,true,true,false);
     Check(fl::Update(s,c,false,true,false)==fl::Change::Stopped&&!fl::LocomotionLocked(s),"release stops");

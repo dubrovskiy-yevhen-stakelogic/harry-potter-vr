@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.9.2
+
+The Snitch can be caught now, the broom and the flute are easier to handle, and there is a way past a level you are stuck on.
+
+**Quidditch**
+
+- Catching the Snitch works. Before, it was shown up to three metres away from you while you flew, out of reach of your hand, and you also had to close the hand in the one short moment when the marker was in its zone. A player got stuck in the first match because of this.
+- Now the Snitch flies along in front of you, where you look. Reach out with your **right hand** and close it on the Snitch with the grip button. Closing the hand while the marker is at the hand picture on the bar works too: either one is enough.
+- The hint on the screen and the CONTROLS page of the VR menu say which hand and button to use.
+- In a match the broom flies where your **right hand** points, but nothing in the game said so. A hint tells you now when the match starts.
+- The **right stick** up and down climbs and dives in a match too, as in the broomstick lessons. You no longer have to tilt your hand for it.
+- **QUIDDITCH STEERING** under COMFORT & MOVEMENT in the VR menu has a second way to steer: with LOOK & STICK the broom flies where you look but stays level, and only the right stick changes the height.
+
+**Fluffy**
+
+- The flute is held the right way round. Before, it only played with its far end at your face, so you had to turn the controller towards yourself. Now lift it to your mouth, pointing forward, and hold the right trigger.
+- A hint says so when Harry takes out the flute.
+
+**When you are stuck**
+
+- **SKIP THIS LEVEL:** hold the left Menu button for one second, open STORY & LEVELS and choose it twice. You go on to the next level, and the one you skip counts as finished perfectly: all its beans, stars and wizard cards, the secret ones too, the best lesson marks and the house points.
+- **UNLOCK ALL LEVELS** on the same page takes the locks off all levels in LEVEL SELECT of the main menu.
+
+**Other**
+
+- On a broom the VR menu now stops the flight. Before, the broom flew on and left the menu behind, out of sight.
+- The wand is no longer drawn while Harry flies on a broom.
+
 ## 0.9.1
 
 Much faster on Quest 3, a new VR menu, and fixes.

@@ -70,7 +70,7 @@ int main(){try{
               !migrated.first_person_cutscenes&&migrated.refresh_rate==120,"VR4 unrelated choices preserved");
         Check(WriteVrSettings(root,migrated)&&migrated.generation==13,"migrated settings write new generation");
         std::ifstream saved(root/"vr-settings.1");std::string magic;saved>>magic;
-        Check(magic=="HPVR_VR9","migrated save upgrades to VR9");
+        Check(magic=="HPVR_VR11","migrated save upgrades to VR11");
         Check(ReadVrSettings(root).casting_mode==migrated.casting_mode,"migration survives second read");
     }
     for(int version=1;version<=3;++version){
@@ -196,7 +196,7 @@ int main(){try{
 
     // The rows of the VR menu: quest_vr_menu_tests.
     QuestFrontEnd front;front.assets.font=123;front.assets.white=124;front.ShowNotice(false);
-    Check(TextAt(front,78)=="VERSION0.9.1-WELCOME"&&TextAt(front,122)=="THEWHOLESTORYISHERE:ALL30LEVELS."&&
+    Check(TextAt(front,78)=="VERSION0.9.2-WELCOME"&&TextAt(front,122)=="THEWHOLESTORYISHERE:ALL30LEVELS."&&
           TextAt(front,194)=="ITHASONLYBEENTESTEDBYTHEAUTHOR.","welcome states the version and author-only voice testing");
     for(unsigned map:{0U,1U,2U,3U})for(auto screen:{FrontScreen::Welcome,FrontScreen::ReleaseEnd})for(unsigned row:{0U,1U}){
         front.assets.map_id=map;front.screen=screen;front.selection=row;

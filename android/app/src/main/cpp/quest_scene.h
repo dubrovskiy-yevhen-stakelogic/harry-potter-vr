@@ -148,6 +148,7 @@ public:
     void BenchWalls(const std::array<float,3>& point,float r);  // quest_progress_bench.inl
     bool BenchNearestGnome(const std::array<float,3>& body,std::array<float,3>* target) const;  // `aim gnome`
     bool BenchNearestClass(const std::string& folded_class,const std::array<float,3>& body,std::array<float,3>* target) const;  // `aim class <cls>`
+    void BenchSkipLevel(){SkipLevel();}      // `skiplevel`
     void BenchHealth(unsigned health);      // `health <n>` (quest_health_frog_bench.inl)
     void BenchFrogRoll(bool force);         // `frogroll force|retail`
     // `play chase` (quest_chase_bench.inl): look direction, sticks and buttons for the broom maps 9/13/21/26.
@@ -294,6 +295,7 @@ private:
     // exit). On a shared exit an unshipped map ends the release with the end
     // notice; shipping it is a table change.
     void RequestLevelTravel(std::string_view stem);
+    void SkipLevel(); // SKIP THIS LEVEL of the VR menu
     void QueueLevelTravel(const QuestMapDescriptor& target);
     void RebuildChallengeCollision();
     void RestoreCurrentProgress();

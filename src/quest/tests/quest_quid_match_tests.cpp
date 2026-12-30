@@ -59,6 +59,60 @@ RunResult Play(Match& match, double limit_seconds, bool grab, bool trace = false
     result.time = match.level_time();
     return result;
 }
+// A person, not a bot: sees where the snitch is from the head a quarter of a second late, moves a hand of
+// limited reach and speed there and closes it when it looks near. `bar_only` watches the catch bar instead.
+// Returns the catch phases it took; 0: not caught in `limit_seconds`.
+int HumanCatch(const QuidMetadata& meta, std::uint32_t seed, bool bar_only, double limit_seconds, float* farthest = nullptr) {
+    MatchOptions options;
+    options.seed = seed;
+    Match match(meta, [](std::string_view) { return 1.5F; }, options);
+    (void)match.Begin();
+    for (int i = 0; i < 3; ++i) (void)match.OnEvent("GameReferee");
+    constexpr std::size_t kDelay = 18;
+    constexpr float kArm = 27.5F, kHandSpeed = 100.0F, kLooksNear = 15.0F; // 55 cm, 2 m/s, 30 cm
+    struct Seen { Vec3 offset{}; float bar = 255; };
+    std::vector<Seen> seen;
+    MatchInput input;
+    input.delta_seconds = 1.0F / 72.0F;
+    Vec3 hand{0, 0, -20};
+    float rest = 0, inside = 0;
+    int phases = 0;
+    bool catching = false;
+    while (match.level_time() < limit_seconds) {
+        const Vec3 head = match.harry_position();
+        const Vec3 to = Sub(match.snitch().position(), head);
+        input.head_position = head;
+        input.head_forward = input.aim_forward = Normalize(to);
+        input.boost = Length(to) > 200;
+        input.brake = Length(to) < 100;
+        input.grab_pressed = false;
+        const bool now = match.referee().state() == RefereeState::Catch;
+        if (now && !catching) { ++phases; seen.clear(); inside = 0; }
+        catching = now;
+        rest -= input.delta_seconds;
+        if (now) {
+            inside += input.delta_seconds;
+            seen.push_back({Sub(match.snitch_render_position(), head), match.catch_bar().target});
+            if (farthest && inside > 2) *farthest = std::max(*farthest, Length(seen.back().offset));
+            if (seen.size() > kDelay) {
+                const auto& view = seen[seen.size() - 1 - kDelay];
+                Vec3 want = view.offset;
+                if (Length(want) > kArm) want = Scale(Normalize(want), kArm);
+                const Vec3 move = Sub(want, hand);
+                const float step = kHandSpeed * input.delta_seconds;
+                hand = Length(move) <= step ? want : Add(hand, Scale(Normalize(move), step));
+                if (rest <= 0 && (bar_only ? view.bar < 48 : Distance(hand, view.offset) < kLooksNear)) {
+                    input.grab_pressed = true;
+                    rest = .7F;
+                }
+            }
+        }
+        input.palm_valid = !bar_only;
+        input.palm_position = Add(head, hand);
+        if (Has(match.Tick(input), MatchEventKind::Caught)) return phases;
+    }
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -94,6 +148,21 @@ int main(int argc, char** argv) {
             Check(run.dialogue >= 4, "commentary played");
             Check(match.referee().gryffindor_score() >= 150, "Gryffindor wins");
             Check(run.max_step < 900.0F / 72.0F + 1, "no teleports in free flight / catch / victory lap");
+        }
+
+        // A person catches it by hand in the first tries, and also with the bar alone.
+        for (const bool bar_only : {false, true}) {
+            int worst = 0, total = 0;
+            float farthest = 0;
+            for (std::uint32_t seed = 1; seed <= 40; ++seed) {
+                const int phases = HumanCatch(meta, seed, bar_only, 240, &farthest);
+                Check(phases > 0, "a person catches the snitch");
+                worst = std::max(worst, phases);
+                total += phases;
+            }
+            std::cout << (bar_only ? "bar" : "hand") << " catch phases: worst " << worst << ", total " << total << " of 40, farthest " << farthest << " uu\n";
+            Check(farthest < 90, "the snitch stays in front of the player while it can be caught");
+            Check(total <= 40 * 3 && worst <= 12, "within a few tries");
         }
 
         // Never grabbing: the catch watchdog keeps returning to play at 75 %.

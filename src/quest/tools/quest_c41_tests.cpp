@@ -23,7 +23,7 @@ int main(int argc,char** argv){try{
     vrmenu_test::A(front);Check41(front.vr.casting_mode==CastingMode::Classic&&!front.vr.voice_cast,"classic option and independent voice default");
     vrmenu_test::SelectRow(front,vrmenu::Row::RefreshRate);vrmenu_test::Next(front);
     Check41(front.vr.refresh_rate==120,"cycle supported refresh modes");
-    front.screen=FrontScreen::Main;front.selection=4;front.level_ui.unlocks.unlock_all=true; // Locks: quest_level_select_tests.
+    front.screen=FrontScreen::Main;front.selection=4;front.vr.unlock_levels=true; // Locks: quest_level_select_tests.
     front.Input(0,false,false);front.Input(0,true,false);Check41(front.screen==FrontScreen::Levels,"level menu");
     front.selection=1;front.Input(0,false,false);front.Input(0,true,false);
     Check41(front.selected_map==1&&front.screen==FrontScreen::LevelSlots,"fresh second level slot selection");

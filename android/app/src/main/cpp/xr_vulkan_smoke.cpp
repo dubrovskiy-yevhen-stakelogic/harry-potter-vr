@@ -1868,6 +1868,7 @@ bool XrVulkanSmoke::RenderFrame() {
                 w.active=true;bench_waitguard=w;
                 HPVR_LOGI("[hpvr.bench.waitguard] status=START %s",line.c_str());break;
             }
+            if(verb=="skiplevel"){state.scene.BenchSkipLevel();continue;}
             if(verb=="health"){unsigned h=0;if(words>>h)state.scene.BenchHealth(h);else HPVR_LOGE("[hpvr.bench.health] status=BAD_LINE line=%s",line.c_str());continue;}
             if(verb=="frogroll"){std::string mode;words>>mode;state.scene.BenchFrogRoll(mode=="force");continue;}  // force|retail
             if(verb=="beans"){  // beans <n> adds, beans =<n> sets

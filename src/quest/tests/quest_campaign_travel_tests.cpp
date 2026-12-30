@@ -2,6 +2,7 @@
 // and the travel map-event nodes. argv[1] = owned game root adds checks against the retail maps.
 #include "hpvr/quest_campaign_travel.h"
 #include "hpvr/quest_map_events.h"
+#include "hpvr/quest_perfect_skip.h"
 #include "hpvr/hp1_gesture.h"
 
 #include <algorithm>
@@ -355,11 +356,66 @@ void Owned(const std::filesystem::path& root){
         "owned Lev_Tut2 graph fingerprint is unchanged by the travel nodes");
     std::cout<<"OWNED_CAMPAIGN=PASS\n";
 }
+// SKIP THIS LEVEL: the level counts as finished perfectly, once.
+void PerfectSkipTests(){
+    struct Item {unsigned kind=0;std::int32_t actor_reference=0,source_actor=0;};
+    Hp1ActorVisualCensus census;census.status=Hp1ProfileStatus::ok;census.actors.push_back(Actor(5628,"hpbase.starstrigger","stars"));
+    MapEventGraph graph,plain;Check(graph.Load(census),"stars trigger loads");
+    const auto leave=[&](ProgressSave p,const std::vector<Item>& items){
+        levels::CompletePerfectly(p,items,p.map_id==1||p.map_id==3?graph:plain); // where the stars pay
+        return campaign::TravelProgress(p,*FindQuestMap(p.map_id+1),campaign::TravelBankedBeans(*FindQuestMap(p.map_id),p,items),.8F);
+    };
+    // Chapter 1 from a new game: the same totals as the perfect story of LEVEL SELECT.
+    const std::array<unsigned,5> beans{29,37,4,83,35},stars{0,8,0,6,0};
+    ProgressSave p;p.phase=2;
+    for(unsigned map=0;map<5;++map){
+        std::vector<Item> items{{1,900},{4,901}};
+        for(unsigned i=0;i<beans[map];++i)items.push_back({0,static_cast<std::int32_t>(10+i)});
+        for(unsigned i=0;i<stars[map];++i)items.push_back({3,static_cast<std::int32_t>(500+i)});
+        const auto before=p;p=leave(p,items);
+        const auto perfect=*levels::LevelSelectStart(map+1);
+        Check(p.banked_beans-p.spent_beans==perfect.banked_beans,"every bean, less the price of the cards");
+        Check(p.earned_cards==perfect.earned_cards&&p.completed_maps==perfect.completed_maps,"every card, and the level is done");
+        Check(p.lesson_best==perfect.lesson_best&&p.lesson_points==perfect.lesson_points&&p.lesson_passes==4,"the best lesson marks");
+        Check((p.house_points[3]>before.house_points[3])==(map!=4),"house points");
+    }
+    Check(p.card_awarded&&p.card_taken&&p.house_points[3]==50+20+20+100+10,"lessons, stars (6 of this trigger's 8 on map 3) and flying");
+    // What the player has is not paid again.
+    {
+        ProgressSave q;q.map_id=1;q.collected_beans={10,500};q.challenge_stars=1;q.activated_events={5628};q.house_points[3]=70;
+        const auto next=leave(q,{{0,10},{0,11},{3,500},{3,501}});
+        Check(next.banked_beans==2&&next.house_points[3]==70,"beans once, a paid stars trigger stays paid");
+        ProgressSave full;full.map_id=14;full.earned_cards=cards::kCardBits;full.spent_beans=25;full.banked_beans=100;full.lesson_best[4]=100;full.lesson_points[4]=50;
+        const auto after=leave(full,{});
+        Check(after.spent_beans==25&&after.house_points==full.house_points&&after.earned_cards==cards::kCardBits,"an owned card is not bought again");
+        ProgressSave poor;poor.map_id=5;Check(leave(poor,{}).spent_beans==0&&(leave(poor,{}).earned_cards&cards::MapCardMask(5U))==cards::MapCardMask(5U),"no debt");
+    }
+    // A cauldron gave a frog instead of its first bean.
+    {
+        const auto first=random_frogs::FirstSlot(40);
+        ProgressSave q;q.map_id=4;q.activated_events={random_frogs::ChosenEvent(40)};
+        Check(leave(q,{{0,first,40},{0,first+1,40}}).banked_beans==1,"a frog's bean is not counted");
+    }
+    // Every level keeps a valid save; the last one gives Harry's card for 250 beans and 24 cards.
+    for(unsigned map=0;map+1<kQuestMaps.size();++map){
+        ProgressSave q;q.map_id=map;q.banked_beans=300;const auto next=leave(q,{});
+        Check((next.earned_cards&~cards::kCardBits)==0&&(next.item_flags&~campaign::kItemFlagBits)==0&&next.map_id==map+1,"valid");
+        const auto want=cards::MapCardMask(map)&~cards::SlotMask(100);
+        Check((next.earned_cards&want)==want,"the cards of the level");
+    }
+    {
+        ProgressSave q;q.map_id=28;q.earned_cards=cards::kCardBits&~cards::SlotMask(100);q.banked_beans=249;
+        Check((leave(q,{}).earned_cards&cards::SlotMask(100))==0,"249 beans");q.banked_beans=250;
+        Check(leave(q,{}).earned_cards==cards::kCardBits,"250 beans");
+    }
+    // Stars travel on to the challenge that counts them.
+    {ProgressSave q;q.map_id=6;Check(leave(q,{{3,1},{3,2},{3,3},{3,4},{3,5}}).carried_stars==5,"Inc_A's stars");}
+}
 }  // namespace
 
 int main(int argc,char** argv){
     try{
-        TableTests();TravelTests();SaveTests();GraphTests();
+        TableTests();TravelTests();PerfectSkipTests();SaveTests();GraphTests();
         if(argc>=2)Owned(argv[1]);
         std::cout<<"CAMPAIGN_TRAVEL_TESTS=PASS checks="<<checks<<'\n';return 0;
     }catch(const std::exception& e){std::cerr<<"CAMPAIGN_TRAVEL_TESTS=FAIL "<<e.what()<<'\n';return 1;}

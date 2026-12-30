@@ -216,7 +216,7 @@ int main(){
     f.paused=FrontScreen::Story;f.BeginGame();
     Check(f.paused==FrontScreen::Game,"loaded game cannot inherit old book pause state");
     // Navigation only; progress locks are covered by quest_level_select_tests.
-    f.screen=FrontScreen::Main;f.selection=4;f.level_ui.unlocks.unlock_all=true;click();
+    f.screen=FrontScreen::Main;f.selection=4;f.vr.unlock_levels=true;click();
     Check(f.screen==FrontScreen::Levels,"level select opens from main menu");
     f.selection=2;click();
     Check(f.screen==FrontScreen::LevelSlots&&f.selected_map==2,"third level selects its stable map ID");
@@ -231,7 +231,7 @@ int main(){
         for(const auto& quad:f.Quads())Check(quad.x>=0&&quad.y>=0&&quad.x+quad.w<=640&&quad.y+quad.h<=480,
                                             "supported-level menu fits existing panel");
     }
-    f.level_ui.unlocks.unlock_all=false;
+    f.vr.unlock_levels=false;f.level_ui.unlocks.unlock_all=false;
     // QUIDDITCH -> BROOMSTICK PRACTICE plays in a slot that is never written.
     const auto slot=f.slot;const auto kept=f.progress;
     f.screen=FrontScreen::Main;f.selection=2;click();

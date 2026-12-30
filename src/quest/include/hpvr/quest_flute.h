@@ -4,10 +4,11 @@
 // wand is hidden and a flute spawned. Holding AltFire enters FlutePlay
 // (stationary), which calls Fluffy.PlayFlute once on entry and StopFlute on
 // exit. Jumping is suppressed within 1500 uu (2D) of Fluffy.
-// VR: the flute replaces the wand in the casting hand; hold the trigger with the
-// flute near the mouth to play. Only artificial locomotion is locked.
+// VR: the flute replaces the wand in the casting hand, its mouth hole towards the player; hold the
+// trigger with any part of it near the mouth to play. Only artificial locomotion is locked.
 #include "hpvr/quest_fluffy.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <string_view>
@@ -21,11 +22,15 @@ inline constexpr std::string_view kPlayClip="fluteplay";
 inline constexpr std::string_view kRaiseClip="trans2flute";
 inline constexpr std::string_view kLowerClip="transfromflute";
 
+// Along the pointing hand, in metres: the middle of the flute from the grip, and half of HProps.FluteMesh.
+inline constexpr float kHandToMiddle=.12F,kHalfLength=.236F;
+inline constexpr float kEyesToMouth=.08F; // down from the HMD
+
 struct Config {
     float equip_distance=1000;     // uu, 3D (VSize)
     float jump_block_distance=1500;// uu, 2D (VSize2D)
-    float mouth_distance_m=.15F;   // VR: flute tip to head
-    float mouth_release_m=.25F;    // hysteresis while already playing
+    float mouth_distance_m=.18F;   // VR: flute to mouth
+    float mouth_release_m=.28F;    // hysteresis while already playing
     bool require_mouth=true;       // false: trigger alone plays (seated/accessibility)
 };
 struct State { bool equipped=false,playing=false; };
@@ -46,9 +51,14 @@ inline bool JumpAllowed(const Config& c,const Vec& harry,const Vec& fluffy_locat
 inline bool LocomotionLocked(const State& s){return s.playing;}
 inline bool WandHidden(const State& s){return s.equipped;}
 // Positions in meters in any shared frame (tracking space).
-inline bool NearMouth(const Config& c,const std::array<float,3>& flute_tip,const std::array<float,3>& head,bool playing){
-    const float d=std::sqrt((flute_tip[0]-head[0])*(flute_tip[0]-head[0])+(flute_tip[1]-head[1])*(flute_tip[1]-head[1])+
-                            (flute_tip[2]-head[2])*(flute_tip[2]-head[2]));
+inline bool NearMouth(const Config& c,const std::array<float,3>& near_end,const std::array<float,3>& far_end,
+                      const std::array<float,3>& mouth,bool playing){
+    float along=0,length=0;
+    for(unsigned a=0;a<3;++a){along+=(mouth[a]-near_end[a])*(far_end[a]-near_end[a]);length+=(far_end[a]-near_end[a])*(far_end[a]-near_end[a]);}
+    const float t=length>0?std::clamp(along/length,0.0F,1.0F):0.0F;
+    float d=0;
+    for(unsigned a=0;a<3;++a){const float gap=near_end[a]+(far_end[a]-near_end[a])*t-mouth[a];d+=gap*gap;}
+    d=std::sqrt(d);
     return std::isfinite(d)&&d<(playing?c.mouth_release_m:c.mouth_distance_m);
 }
 // Cutscenes ignore AltFire; a cutscene that starts mid-tune ends the tune.

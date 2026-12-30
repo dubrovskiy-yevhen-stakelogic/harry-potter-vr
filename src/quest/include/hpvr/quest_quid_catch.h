@@ -8,10 +8,8 @@
 // icon is inside the zone; a miss shows the closed hand for 0.5 s. The referee allows 3 tries and
 // a 10 s watchdog; on failure the match returns to GamePlay at 75 % progress.
 //
-// VR: the primary mode is a real grab - close the free hand's grip while the
-// snitch is within reach of the palm. The timing bar stays available as an
-// accessibility fallback on a button press. Both feed the same referee
-// OnGrab(success).
+// VR: the right grip catches when the palm is at the snitch or when the bar is
+// in its zone. Both feed the same referee OnGrab(success).
 
 #include "hpvr/quest_quid_types.h"
 

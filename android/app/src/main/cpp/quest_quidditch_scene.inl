@@ -16,6 +16,8 @@ struct QuidditchRuntime {
     quidditch::BridgeState bridge;
     bool active=false;
     bool intro_started=false; // CutScene0 started for this load/restart
+    float climb_stick=0;bool hint_shown=false; // right stick up and down; the steering prompt of this level
+    std::array<float,3> head_forward{0,0,-1}; // where the head looks, level (UpdateFrontEnd); not the stick turn
     // Latest controller state (scene meters), written by UpdateQuidditchHands.
     std::array<float,3> aim{0,0,-1},palm{};
     bool palm_valid=false,grip=false,grip_previous=false;

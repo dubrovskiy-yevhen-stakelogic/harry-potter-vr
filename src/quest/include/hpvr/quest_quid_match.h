@@ -22,7 +22,8 @@ struct MatchOptions {
     // VR steering source: true = dominant controller aim, false = head.
     bool steer_with_controller = true;
     float steer_full_deflection_degrees = 30;
-    // Catch: true = real hand grab, false = button timing bar (accessibility).
+    float climb_stick_degrees = 45; // flight angle at full stick
+    // Catch: true = the grip counts with the hand at the snitch or with the bar in its zone, false = bar only.
     bool hand_grab = true;
     float hand_reach_uu = 20;   // 40 cm around the presented snitch
     float present_near_uu = 25; // snitch distance from the head in the catch zone
@@ -79,6 +80,8 @@ struct MatchInput {
     Vec3 head_forward{1, 0, 0};
     float view_cos = .5F;      // cos(half FOV) for "camera can see" tests
     Vec3 aim_forward{1, 0, 0}; // dominant controller pointing direction
+    bool steer_by_look = false; // fly level where the head faces instead; the stick climbs
+    float climb_stick = 0;     // right stick, +1 up: climbs and dives with both ways of steering
     bool boost = false;
     bool brake = false;
     bool grab_pressed = false; // edge: grip closed this frame (or catch button)
@@ -142,7 +145,7 @@ private:
     void TickTrail(float dt);
     void StartTrail();
     void SetTrailEnd(std::size_t trail_end);
-    [[nodiscard]] Vec3 PresentedSnitch(const MatchInput& input) const;
+    [[nodiscard]] Vec3 PresentedOffset(const MatchInput& input) const;
 
     const QuidMetadata* metadata_ = nullptr;
     MatchOptions options_;
@@ -179,6 +182,8 @@ private:
     CatchBar bar_;
     bool catch_active_ = false;
     Vec3 snitch_render_{};
+    Vec3 catch_offset_{};             // presented snitch from the head, so it flies along with the broom
+    bool catch_offset_valid_ = false;
     bool snitch_caught_ = false;
 
     std::vector<HoopTrailHoop> hoops_;

@@ -62,6 +62,24 @@ void QuestScene::RequestLevelTravel(std::string_view stem){
     }
     QueueLevelTravel(*target);
 }
+// Goes to the next level whatever state this one is in, and counts it as finished perfectly.
+// Nothing is saved here: the arrival saves.
+void QuestScene::SkipLevel(){
+    auto& s=*state_;const auto* target=FindQuestMap(levels::NextReachableMap(s.map_id));
+    if(!target||target->id==0||s.travel_pending)return;
+    auto& p=s.frontend.progress;const auto left=p;
+    if(HasFinaleRuntime(s.map_id)&&s.finale.boss_ref&&!ChallengeActivated(p,s.finale.boss_ref))
+        finale::AddFinaleHousePoints(p.house_points,60); // Quirrell's defeat
+    levels::CompletePerfectly(p,s.beans,s.challenge.graph);
+    s.travel_blocked=false;QueueLevelTravel(*target);
+    p=left;s.travel_origin=left; // a failed load comes back to the level as it was
+    if(!s.travel_pending)return;
+    (void)levels::LearnSkippedLessons(s.travel_progress,target->id);
+    s.travel_progress.health=100;s.audio.StopDialogue();
+    HPVR_LOGI("[hpvr.quest.travel] status=SKIPPED from_map=%u to_map=%u beans=%u..%u spent=%u..%u cards=%u..%u stars=%u gryffindor=%u..%u",s.map_id,target->id,
+        left.banked_beans,s.travel_progress.banked_beans,left.spent_beans,s.travel_progress.spent_beans,campaign::CardCount(left.earned_cards),
+        campaign::CardCount(s.travel_progress.earned_cards),s.travel_progress.carried_stars,left.house_points[campaign::kGryffindor],s.travel_progress.house_points[campaign::kGryffindor]);
+}
 void QuestScene::RebuildChallengeCollision(){
     auto& s=*state_;if(s.map_id==0)return;
     const bool posed_once=HPVR_PERF_SWITCH("cpu1",1)!=0;

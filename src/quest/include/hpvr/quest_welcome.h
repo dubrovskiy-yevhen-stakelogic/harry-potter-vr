@@ -5,7 +5,7 @@
 
 namespace hpvr::quest {
 // The player-facing version, equal to versionName in android/app/build.gradle.
-inline constexpr const char* kPlayerVersion="0.9.1";
+inline constexpr const char* kPlayerVersion="0.9.2";
 inline bool BuildActorEye(const std::array<float,3>& feet,float yaw,float height,ViewPose* out){
     if(!out||!std::isfinite(yaw)||!std::isfinite(height)||height<=0)return false;
     for(float v:feet)if(!std::isfinite(v))return false;

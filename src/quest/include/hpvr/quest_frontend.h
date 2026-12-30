@@ -153,7 +153,7 @@ enum class FrontAction { None, NewGame, Continue, StoryDone, SaveMenu, SkipScene
     InterludeNext /* trigger on a map interlude's page */,
     StartBroomPractice /* FEQuidMatchPage StartPracticeButton: Lev_Tut2, PM_MenuDirect */,
     EndGameNext /* trigger or B on the end-game folio or credits (flow::FrontendFlow::Input) */,
-    RecenterView /* a row of the VR menu */ };
+    RecenterView /* a row of the VR menu */, SkipLevel /* the same, after its second press */ };
 struct FrontQuad {
     float x=0,y=0,w=0,h=0,u=0,v=0,uw=1,vh=1;
     std::uint32_t texture=0, tint=0xffffff;
@@ -194,6 +194,9 @@ public:
     // The VR menu (quest_vr_menu.cpp). `selection` is the row on vr_page.
     vrmenu::Page vr_page=vrmenu::Page::Root;
     std::array<unsigned,vrmenu::kPageCount> vr_rows{}; // the row last used on every page
+    bool skip_armed=false; // SKIP THIS LEVEL was pressed once
+    bool on_broom=false; // in flight, set every frame: the VR menu stands in the air and would be left behind
+    unsigned SkipTarget() const;
     unsigned voice_status=0;
     bool vr_has_xy=true; // name the X and Y buttons at the bottom
     PerformanceSnapshot performance;
@@ -233,7 +236,7 @@ public:
     bool DemoNotice() const {return screen==FrontScreen::Welcome||screen==FrontScreen::ReleaseEnd;}
     bool FloatingPanel() const {return VrPanel()||DemoNotice()||screen==FrontScreen::LevelSummary;}
     bool WorldVisible() const {return screen==FrontScreen::Game||DemoNotice()||screen==FrontScreen::LevelSummary||(VrPanel()&&(vr_return==FrontScreen::Game||vr_return==FrontScreen::Welcome||vr_return==FrontScreen::ReleaseEnd));}
-    bool PausesWorld() const {return !(screen==FrontScreen::Game||(VrPanel()&&vr_return==FrontScreen::Game));}
+    bool PausesWorld() const {return !(screen==FrontScreen::Game||(VrPanel()&&vr_return==FrontScreen::Game&&!on_broom));}
     bool PausesAudio() const {
         const auto underlying=VrPanel()?vr_return:screen;
         return underlying==FrontScreen::Pause||underlying==FrontScreen::Cards||underlying==FrontScreen::Report;

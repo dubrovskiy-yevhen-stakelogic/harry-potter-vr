@@ -125,6 +125,7 @@ void Match::Apply(const std::vector<RefereeEvent>& events, std::vector<MatchEven
             case RefereeEventKind::EnterCatch:
                 harry_mode_ = HarryMode::Pursue;
                 catch_active_ = true;
+                catch_offset_valid_ = false;
                 ResetCatchBar(bar_);
                 out.push_back(E(MatchEventKind::CatchPopup, 1, "catch_snitch_text_02"));
                 break;
@@ -164,7 +165,7 @@ void Match::Apply(const std::vector<RefereeEvent>& events, std::vector<MatchEven
     }
 }
 
-Vec3 Match::PresentedSnitch(const MatchInput& input) const {
+Vec3 Match::PresentedOffset(const MatchInput& input) const {
     // The catch bar position maps to reach: inside the retail catch zone the
     // snitch hovers at arm's length in front of the player, otherwise it
     // darts farther away. Same odds as the 2D timing bar.
@@ -173,7 +174,7 @@ Vec3 Match::PresentedSnitch(const MatchInput& input) const {
     const Vec3 forward = Normalize(input.head_forward);
     const Vec3 side = Normalize(Vec3{-forward[1], forward[0], 0}, {0, 1, 0});
     const float wobble = std::sin(static_cast<float>(time_) * 5.0F) * 6.0F;
-    return Add(Add(input.head_position, Scale(forward, distance)), Add(Scale(side, wobble), Vec3{0, 0, -8}));
+    return Add(Scale(forward, distance), Add(Scale(side, wobble), Vec3{0, 0, -8}));
 }
 
 void Match::TickHarry(const MatchInput& input, std::vector<MatchEvent>& out) {
@@ -204,7 +205,9 @@ void Match::TickHarry(const MatchInput& input, std::vector<MatchEvent>& out) {
             break;
         }
         case HarryMode::FreeFlight: {
-            BroomInput controls = ControlsFromAim(broom_, options_.steer_with_controller ? input.aim_forward : input.head_forward,
+            const bool by_look = input.steer_by_look || !options_.steer_with_controller;
+            BroomInput controls = ControlsFromAim(broom_, SteerDirection(by_look ? input.head_forward : input.aim_forward,
+                                                      by_look, input.climb_stick, options_.climb_stick_degrees),
                                                   options_.steer_full_deflection_degrees);
             controls.boost = input.boost;
             controls.brake = input.brake;
@@ -427,16 +430,15 @@ std::vector<MatchEvent> Match::Tick(const MatchInput& input) {
     // Catch phase.
     if (catch_active_) {
         AdvanceCatchBar(bar_, random_, dt);
-        snitch_render_ = Lerp(snitch_render_, PresentedSnitch(input), std::min(1.0F, dt * 4.0F));
+        // Eased from the head, not in the world: the broom flies at 350 uu/s here and would leave it metres behind.
+        if (!std::exchange(catch_offset_valid_, true)) catch_offset_ = Sub(snitch_render_, input.head_position);
+        catch_offset_ = Lerp(catch_offset_, PresentedOffset(input), std::min(1.0F, dt * 4.0F));
+        snitch_render_ = Add(input.head_position, catch_offset_);
         if (input.grab_pressed) {
-            bool success = false;
-            if (options_.hand_grab) {
-                const bool reach = input.palm_valid && HandGrabSucceeds(input.palm_position, snitch_render_, options_.hand_reach_uu);
-                success = reach && GrabCatchBar(bar_);
-                if (!reach) bar_.miss_feedback_seconds = .5F;
-            } else {
-                success = GrabCatchBar(bar_);
-            }
+            // Either one is enough: the hand at the snitch, or the retail bar in its zone.
+            const bool reach = options_.hand_grab && input.palm_valid &&
+                HandGrabSucceeds(input.palm_position, snitch_render_, options_.hand_reach_uu);
+            const bool success = reach || GrabCatchBar(bar_);
             Apply(referee_->OnGrab(success, time_), out);
         }
     } else if (snitch_caught_) {

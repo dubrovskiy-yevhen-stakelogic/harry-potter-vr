@@ -334,14 +334,13 @@ void TickFxProps(SceneState& s,float seconds){
         }
     }
     if(HasFluffyBoss(s.map_id)&&s.fluffy_control.wand_hidden&&r.hand_valid){
-        // HProps.Flute at weaponLoc: along the pointing hand, mouth end at the tip (0.34 m ahead).
+        // HProps.Flute at weaponLoc: along the pointing hand. The mouth hole is at the +axis end, towards the player.
         if(const auto flute=r.Find("flutemesh");flute.count){
             const auto& h=r.hand;const std::array<float,3> x{h[0],h[1],h[2]},y{h[4],h[5],h[6]},z{h[8],h[9],h[10]};
             std::array<std::array<float,3>,3> columns{x,y,z};
-            if(r.flute_axis[0]>0)columns={ScaleVector(z,-1),y,x};
-            else if(r.flute_axis[1]>0)columns={x,ScaleVector(z,-1),y};
-            else columns={ScaleVector(x,-1),y,ScaleVector(z,-1)};
-            const auto at=AddVector({h[12],h[13],h[14]},ScaleVector(z,-.12F));
+            if(r.flute_axis[0]>0)columns={z,y,ScaleVector(x,-1)};
+            else if(r.flute_axis[1]>0)columns={x,z,ScaleVector(y,-1)};
+            const auto at=AddVector({h[12],h[13],h[14]},ScaleVector(z,-flute::kHandToMiddle));
             r.draws.push_back({flute,{columns[0][0],columns[0][1],columns[0][2],0,columns[1][0],columns[1][1],columns[1][2],0,
                 columns[2][0],columns[2][1],columns[2][2],0,at[0],at[1],at[2],1}});
         }

@@ -45,8 +45,9 @@ void QuestScene::AdvanceQuidditch(float seconds){
     quidditch::MatchInput input;
     input.delta_seconds=step;
     input.head_position=q.frame.FromScene({s.last_player[0],s.last_player[1],s.last_player[2]});
-    input.head_forward=q.frame.DirectionFromScene({-std::sin(s.last_yaw),0,-std::cos(s.last_yaw)});
+    input.head_forward=q.frame.DirectionFromScene({q.head_forward[0],q.head_forward[1],q.head_forward[2]});
     input.aim_forward=q.frame.DirectionFromScene({q.aim[0],q.aim[1],q.aim[2]});
+    input.steer_by_look=s.frontend.vr.broom_by_look;input.climb_stick=q.climb_stick;
     input.boost=q.boost;input.brake=q.brake;
     input.grab_pressed=q.grip&&!q.grip_previous;q.grip_previous=q.grip;
     input.palm_valid=q.palm_valid;

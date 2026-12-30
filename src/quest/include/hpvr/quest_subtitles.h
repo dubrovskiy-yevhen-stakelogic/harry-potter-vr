@@ -105,16 +105,24 @@ inline constexpr std::array<VrPrompt,13> kVrPrompts{{
     {"ingame_help_16","The right stick turns and climbs"},
     {"ingame_help_18","Left stick flies, click it to SPEED UP"},
     {"ingame_help_19","Release the left stick to SLOW DOWN"},
-    {"catch_snitch_text_01","Reach out and grip the Snitch to catch it!"},
-    {"catch_snitch_text_02","Reach out and grip the Snitch to catch it!"},
+    {"catch_snitch_text_01","Reach out with your right hand and grip the Snitch!"},
+    {"catch_snitch_text_02","Reach out with your right hand and grip the Snitch!"},
     {"ingame_help_25","Point the wand at a square and pull the trigger"},  // quest_chess_fx kHelpPopupKey
     {"hit_malfoy_text","Pull the trigger to bump Malfoy!"},                 // remchase kBumpPromptKey
     {"flying_key_text_02","Grab the Key or pull the trigger!"},             // flykeys kCatchPromptKey
 }};
 // The VR wording (when the key has one) or the owned pickup.int text.
+// Prompts the original game has no text for.
+inline constexpr std::string_view kSteerByHandKey="hpvr_steer_hand",kSteerByLookKey="hpvr_steer_look",kFluteKey="hpvr_flute";
+inline constexpr std::array<VrPrompt,3> kOwnPrompts{{
+    {kSteerByHandKey,"Point your right hand to steer. The right stick climbs too"},
+    {kSteerByLookKey,"Look where you want to fly. The right stick climbs and dives"},
+    {kFluteKey,"Hold the flute to your mouth and hold the trigger to play"},
+}};
 inline std::string PromptText(const Strings& s,std::string_view key){
     const auto folded=dialogue::CueKey(key);
     for(const auto& p:kVrPrompts)if(p.key==folded)return std::string(p.text);
+    for(const auto& p:kOwnPrompts)if(p.key==folded)return std::string(p.text);
     return flow::Localize(s.pickup,"all",key);
 }
 

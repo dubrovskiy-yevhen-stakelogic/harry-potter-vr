@@ -13,11 +13,12 @@ namespace hpvr::quest::vrmenu {
 enum class Page : std::uint8_t { Root, Comfort, Spells, Graphics, Performance, Story, Controls };
 inline constexpr unsigned kPageCount=7;
 enum class Row : std::uint8_t {
-    Turning, TurnSpeed,
+    Turning, TurnSpeed, MatchSteering,
     Casting, VoiceCast, VoiceHints, LessonDifficulty,
     RenderScale, FloorReflections,
     RefreshRate, GpuBoost, Debugger,
-    CutsceneCamera, Subtitles,
+    CutsceneCamera, Subtitles, UnlockLevels,
+    SkipLevel,
     HelpBasics, HelpClassic, HelpGesture, HelpVoice, HelpBroom, HelpCharms,
     OpenComfort, OpenSpells, OpenGraphics, OpenPerformance, OpenStory, OpenControls, Recenter, Close };
 enum class RowKind : std::uint8_t { Option, Number, Group, Action };
@@ -25,11 +26,11 @@ enum class House : std::uint8_t { None, Gryffindor, Hufflepuff, Ravenclaw, Slyth
 
 inline constexpr std::array kRootRows{Row::OpenComfort,Row::OpenSpells,Row::OpenGraphics,Row::OpenPerformance,
     Row::OpenStory,Row::OpenControls,Row::Recenter,Row::Close};
-inline constexpr std::array kComfortRows{Row::Turning,Row::TurnSpeed};
+inline constexpr std::array kComfortRows{Row::Turning,Row::TurnSpeed,Row::MatchSteering};
 inline constexpr std::array kSpellRows{Row::Casting,Row::VoiceCast,Row::VoiceHints,Row::LessonDifficulty};
 inline constexpr std::array kGraphicsRows{Row::RenderScale,Row::FloorReflections};
 inline constexpr std::array kPerformanceRows{Row::RefreshRate,Row::GpuBoost,Row::Debugger};
-inline constexpr std::array kStoryRows{Row::CutsceneCamera,Row::Subtitles};
+inline constexpr std::array kStoryRows{Row::CutsceneCamera,Row::Subtitles,Row::UnlockLevels,Row::SkipLevel};
 inline constexpr std::array kControlsRows{Row::HelpBasics,Row::HelpClassic,Row::HelpGesture,Row::HelpVoice,Row::HelpBroom,Row::HelpCharms};
 inline constexpr unsigned kHelpPageCount=static_cast<unsigned>(kControlsRows.size());
 
@@ -47,7 +48,7 @@ constexpr std::span<const Row> Rows(Page page){
 constexpr RowKind Kind(Row row){
     if(row>=Row::OpenComfort&&row<=Row::OpenControls)return RowKind::Group;
     if(row==Row::TurnSpeed||row==Row::RenderScale||row==Row::FloorReflections||row==Row::RefreshRate)return RowKind::Number;
-    if(row==Row::Debugger||row>=Row::HelpBasics)return RowKind::Action;
+    if(row==Row::Debugger||row==Row::SkipLevel||row>=Row::HelpBasics)return RowKind::Action;
     return RowKind::Option;
 }
 constexpr Page Target(Row row){ // the page a group row opens

@@ -6,6 +6,7 @@
 #include "hpvr/quest_campaign_progress.h"
 #include "hpvr/quest_maps.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -162,6 +163,16 @@ inline std::optional<campaign::LevelStart> LevelSelectStart(unsigned map_id){
         campaign::AddHousePoints(start->house_points,campaign::LessonPoints(4),0x48505660U+kLumosLessonSlot);
     }
     return start;
+}
+
+// A skipped level teaches what its exit would have: the spells the next level starts with.
+template<class Progress>
+bool LearnSkippedLessons(Progress& p,unsigned to_map){
+    const auto start=LevelSelectStart(to_map);
+    if(!start)return false;
+    for(unsigned i=0;i<start->lesson_best.size();++i)if(p.lesson_best[i]==0)p.lesson_best[i]=start->lesson_best[i];
+    p.lesson_passes=std::max(p.lesson_passes,start->lesson_passes);
+    return true;
 }
 
 // Travel inventory as Harry arrived on the current map (see ObserveLevelEntry).

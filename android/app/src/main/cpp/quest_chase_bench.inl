@@ -27,12 +27,18 @@ QuestScene::BenchChaseIntent QuestScene::BenchPlayChase(float step){
         const bool catching=referee==quidditch::RefereeState::Catch;
         const auto snitch=q.frame.ToScene(catching?m.snitch_render_position():m.snitch().position());
         const float d_uu=quidditch::Length(quidditch::Sub(m.snitch().position(),m.harry_position()));
-        out.active=true;out.from=harry;out.direction=to_dir(harry,snitch);out.distance_m=d_uu*kMetersPerUnrealUnit;
+        out.active=true;out.from=harry;out.direction=to_dir(catching?s.last_player:harry,snitch);out.distance_m=d_uu*kMetersPerUnrealUnit;
         out.boost=!catching&&d_uu>200;out.brake=!catching&&d_uu<100;
-        // Retail baseQHudGame catch zone is iTargetPos < iCatchPos (48); the sim grabs below 40.
+        // Like a person: the hand rests where it is, and closes a quarter of a second after the snitch came to it.
+        // Or, as at the desk where the hand cannot reach out, a quarter of a second after the bar was seen in its zone.
         const float palm_uu=q.palm_valid?quidditch::Length(quidditch::Sub(q.frame.FromScene({q.palm[0],q.palm[1],q.palm[2]}),m.snitch_render_position())):-1;
-        // A player closes the hand when the snitch is inside it: palm within reach (MatchOptions::hand_reach_uu).
-        if(catching&&m.catch_bar().target<40&&palm_uu>=0&&palm_uu<=.9F*m.options().hand_reach_uu&&pulse<=0){out.grip=true;pulse=.6F;}
+        static float near=0;near=catching&&palm_uu>=0&&palm_uu<=.75F*m.options().hand_reach_uu?near+step:0;
+        static std::vector<float> bars;static float bar_clock=0;bar_clock=catching?bar_clock+step:0;
+        if(!catching)bars.clear();
+        const auto ticks=static_cast<std::size_t>(bar_clock*100); // the bar, one sample every 10 ms
+        while(catching&&bars.size()<=ticks)bars.push_back(m.catch_bar().target);
+        const bool bar_seen=bars.size()>25&&bars[bars.size()-26]<48;
+        if((near>=.25F||bar_seen)&&pulse<=0){out.grip=true;pulse=.7F;}
         if(out.grip)HPVR_LOGI("[hpvr.bench.chase] map=%u grip bar=%.0f palm_to_snitch_uu=%.1f reach_uu=%.0f",s.map_id,m.catch_bar().target,palm_uu,m.options().hand_reach_uu);
         if(report<=0||static_cast<int>(referee)!=last_phase){
             report=2;last_phase=static_cast<int>(referee);

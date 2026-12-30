@@ -49,6 +49,13 @@ int main() {
         BroomState aim;
         const auto left_up = ControlsFromAim(aim, DirectionFromYawPitch(-kPi / 4, kPi / 12));
         Check(left_up.yaw_control == -1 && left_up.pitch_control > .4F && left_up.pitch_control < .6F, "aim -> controls");
+        const Vec3 raised = DirectionFromYawPitch(1, kPi / 6);
+        Check(SteerDirection(raised, false, .1F, 45) == raised, "a resting stick leaves the hand alone");
+        const Vec3 upward = SteerDirection(raised, false, 1, 45), dive = SteerDirection(raised, false, -1, 45);
+        Check(std::abs(YawOf(upward) - 1) < 1.0e-4F && std::abs(PitchOf(upward) - kPi / 4) < 1.0e-4F &&
+            std::abs(PitchOf(dive) + kPi / 4) < 1.0e-4F, "the stick climbs and dives, the hand keeps the heading");
+        Check(std::abs(PitchOf(SteerDirection(raised, true, 0, 45))) < 1.0e-4F &&
+            std::abs(PitchOf(SteerDirection(raised, true, 1, 45)) - kPi / 4) < 1.0e-4F, "by look: level without the stick");
         const auto ahead = ControlsFromAim(aim, {1, 0, .001F});
         Check(ahead.yaw_control == 0 && ahead.pitch_control == 0, "aim ahead -> no input (auto-level)");
 
