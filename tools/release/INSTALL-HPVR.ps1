@@ -561,24 +561,26 @@ function Get-HpvrDataPermissionCommands([string[]]$RelativeFiles, [bool]$AppRead
     }
     # Hashing as shell does not prove the app can traverse shell-created folders.
     # Preserve existing owner/group modes; grant only read/traverse to others.
-    $guard = "test ! -L '/storage/emulated/0/Android/data/io.github.hpvr.quest' && test ! -L '/storage/emulated/0/Android/data/io.github.hpvr.quest/files' || exit 1; "
+    # Windows PowerShell drops double quotes inside an argument of a program, so these commands have none.
+    # An empty IFS and set -f keep a name with a blank (Textures/Harry Potter.utx) in one piece instead.
+    $guard = "set -f; IFS=; test ! -L '/storage/emulated/0/Android/data/io.github.hpvr.quest' && test ! -L '/storage/emulated/0/Android/data/io.github.hpvr.quest/files' || exit 1; "
     foreach ($kind in @('directory', 'file')) {
         $paths = @(if ($kind -eq 'directory') { $directories.Keys | Sort-Object Length, { $_ } }
             else { $files.Keys | Sort-Object })
         for ($start = 0; $start -lt $paths.Count; $start += 24) {
             $end = [Math]::Min($start + 23, $paths.Count - 1)
             $quoted = ($paths[$start..$end] | ForEach-Object { "'$_'" }) -join ' '
-            $operation = if ($kind -eq 'directory') { 'test -d "$p" && chmod o+rx "$p"' }
-                else { 'test -f "$p" && chmod o+r "$p"' }
+            $operation = if ($kind -eq 'directory') { 'test -d $p && chmod o+rx $p' }
+                else { 'test -f $p && chmod o+r $p' }
             $bits = if ($kind -eq 'directory') { '*[57]' } else { '*[4567]' }
-            $body = 'for p in ' + $quoted + '; do test ! -L "$p" && ' + $operation +
-                ' || exit 1; mode=$(stat -c %a "$p") || exit 1; case "$mode" in ' + $bits +
-                ') ;; *) echo "DATA_PERMISSION_FAILURE: $p mode=$mode"; exit 1 ;; esac; done'
+            $body = 'for p in ' + $quoted + '; do test ! -L $p && ' + $operation +
+                ' || exit 1; mode=$(stat -c %a $p) || exit 1; case $mode in ' + $bits +
+                ') ;; *) echo DATA_PERMISSION_FAILURE: $p mode=$mode; exit 1 ;; esac; done'
             if ($AppReadProbe) {
                 # Files that the app itself created on the headset cannot be changed here and do not need it.
                 # The app then proves its access to every file.
-                $operation = $operation -replace 'chmod (o\+rx?) "\$p"', '{ chmod $1 "$p" 2>/dev/null || test ! -O "$p"; }'
-                $body = 'for p in ' + $quoted + '; do test ! -L "$p" && ' + $operation + ' || exit 1; done'
+                $operation = $operation -replace 'chmod (o\+rx?) \$p', '{ chmod $1 $$p 2>/dev/null || test ! -O $$p; }'
+                $body = 'for p in ' + $quoted + '; do test ! -L $p && ' + $operation + ' || exit 1; done'
             }
             $guard + $body
         }

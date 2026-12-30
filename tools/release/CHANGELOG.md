@@ -23,6 +23,10 @@ The Snitch can be caught now, the broom and the flute are easier to handle, and 
 - **SKIP THIS LEVEL:** hold the left Menu button for one second, open STORY & LEVELS and choose it twice. You go on to the next level, and the one you skip counts as finished perfectly: all its beans, stars and wizard cards, the secret ones too, the best lesson marks and the house points.
 - **UNLOCK ALL LEVELS** on the same page takes the locks off all levels in LEVEL SELECT of the main menu.
 
+**Installation**
+
+- `INSTALL.bat` finishes on Quest again. Before, it stopped at its last step with "Normalizing and verifying HP data permissions failed", because of the blank in the name of one file of the game.
+
 **Other**
 
 - On a broom the VR menu now stops the flight. Before, the broom flew on and left the menu behind, out of sight.

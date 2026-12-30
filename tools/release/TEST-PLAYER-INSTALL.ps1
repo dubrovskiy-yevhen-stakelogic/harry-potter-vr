@@ -714,6 +714,33 @@ Assert-HpvrTest ($permissionText.Contains('stat -c %a') -and $permissionText.Con
 Assert-HpvrTest ((@(Get-HpvrDataPermissionCommands @('Maps/test.unr') $true) -join '') -notmatch 'stat -c') 'Current APK uses actual application reads on masked storage'
 Assert-HpvrTest ($installerSource.Contains('HPVR_DATA_ACCESS=PASS files=') -and $installerSource.Contains('Broadcast completed: result=-1')) 'Application probe must explicitly succeed'
 Assert-HpvrTest ($permissionText.Contains('test ! -L') -and -not $permissionText.Contains('chmod -R') -and -not $permissionText.Contains('777')) 'No recursive or world-write permission changes'
+# Windows PowerShell drops double quotes inside a program's argument: a command with them reaches the headset changed,
+# and a name with a blank (Textures/Harry Potter.utx) falls apart.
+foreach ($probe in @($true, $false)) {
+    $blankCommands = @(Get-HpvrDataPermissionCommands @('Textures/Harry Potter.utx', 'system/HPBase.u') $probe)
+    Assert-HpvrTest (($blankCommands -join '').Contains("/HP/Textures/Harry Potter.utx'")) 'A name with a blank is quoted'
+    foreach ($command in $blankCommands) {
+        Assert-HpvrTest (-not $command.Contains('"')) 'Headset commands have no double quotes'
+        Assert-HpvrTest ($command.StartsWith('set -f; IFS=; ')) 'Names are not split or expanded on the headset'
+    }
+}
+Assert-HpvrTest ((@(Get-HpvrDataPermissionCommands @('Maps/test.unr') $true) -join '').Contains('{ chmod o+r $p 2>/dev/null || test ! -O $p; }')) 'The file name stays in the command'
+# The same commands through a real program call, when a POSIX shell is installed (Git for Windows).
+$posixShell = @("$env:ProgramFiles\Git\usr\bin\dash.exe", "$env:ProgramFiles\Git\usr\bin\sh.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($posixShell) {
+    $shellRoot = Join-Path $FixtureRoot 'shell root'
+    foreach ($relative in @('Textures/Harry Potter.utx', 'system/HPBase.u')) {
+        $null = New-Item -ItemType Directory -Force (Split-Path -Parent (Join-Path $shellRoot $relative))
+        [IO.File]::WriteAllText((Join-Path $shellRoot $relative), 'data')
+    }
+    foreach ($command in @(Get-HpvrDataPermissionCommands @('Textures/Harry Potter.utx', 'system/HPBase.u') $true)) {
+        $local = $command.Replace('/storage/emulated/0/Android/data/io.github.hpvr.quest/files/HP', $shellRoot.Replace('\', '/'))
+        & $posixShell -c $local
+        Assert-HpvrTest ($LASTEXITCODE -eq 0) 'The shell accepts a name with a blank'
+        & $posixShell -c $local.Replace('Harry Potter.utx', 'Harry Missing.utx').Replace('/Textures''', '/Missing''') 2>$null
+        Assert-HpvrTest ($LASTEXITCODE -ne 0) 'A missing name still stops the installation'
+    }
+}
 foreach ($unsafe in @('saves/slot.sav','../Maps/map.unr',"Maps/bad'file",'/sdcard/other','Cache/../outside')) {
     Assert-HpvrReject { Get-HpvrDataPermissionCommands @($unsafe) } 'Unsafe permission target rejected'
 }
